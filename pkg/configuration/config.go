@@ -136,6 +136,14 @@ type Config struct {
 	// a finding
 	ModuleHealthCheckInterval   string `json:"module_health_check_interval" env_var:"MODULE_HEALTH_CHECK_INTERVAL"`
 	ModuleHealthRecheckInterval string `json:"module_health_recheck_interval" env_var:"MODULE_HEALTH_RECHECK_INTERVAL"`
+	// process_deployment and process_deployment_start of a process on a gateway complete once the
+	// gateway has acknowledged the deployment or the start, so that the user can work with it
+	// (SNRGY-5158): whether they wait unless the task input <type>.wait_for_gateway says otherwise,
+	// for how long at most, and what then: "continue" completes the task as without waiting, with a
+	// warning in the log, "fail" fails it with an incident
+	WaitForGateway          bool   `json:"wait_for_gateway" env_var:"WAIT_FOR_GATEWAY"`
+	WaitForGatewayTimeout   string `json:"wait_for_gateway_timeout" env_var:"WAIT_FOR_GATEWAY_TIMEOUT"`
+	WaitForGatewayOnTimeout string `json:"wait_for_gateway_on_timeout" env_var:"WAIT_FOR_GATEWAY_ON_TIMEOUT"`
 
 	// live debug streams per user and replica (DBG-10)
 	MaxLiveConnectionsPerUser int `json:"max_live_connections_per_user" env_var:"MAX_LIVE_CONNECTIONS_PER_USER"`
@@ -328,6 +336,9 @@ func Default() Config {
 		DeviceGroupAttributeOrigin:     "smart-service",
 		InfoAdditionalModuleDataFields: true,
 		ModuleHealthCheckInterval:      "1h",
+		WaitForGateway:                 true,
+		WaitForGatewayTimeout:          "10m",
+		WaitForGatewayOnTimeout:        WaitForGatewayContinue,
 		ModuleHealthRecheckInterval:    "5m",
 		ResourceCheckCycle:             "1h",
 		WatcherMinInterval:             "1m",
@@ -396,15 +407,27 @@ func Load(path string) (Config, error) {
 	return config, config.validate()
 }
 
+// What a process task does when the gateway has not acknowledged within wait_for_gateway_timeout.
+const (
+	WaitForGatewayContinue = "continue"
+	WaitForGatewayFail     = "fail"
+)
+
 // DefaultGatewayStorageBudget bounds the database on a gateway unless storage_budget is set;
 // a negative budget is unlimited (LONG-07).
 const DefaultGatewayStorageBudget = 1 << 30
 
 func (this Config) validate() error {
-	for _, d := range []string{this.ScriptTimeout, this.MinTimerDuration, this.TaskTimeout, this.PollInterval, this.StalledAfter, this.ConceptRefreshInterval, this.SyncResendAfter, this.SyncOfflineAfter, this.SyncCallTimeout, this.NetworkCleanupMaxAge} {
+	for _, d := range []string{this.ScriptTimeout, this.MinTimerDuration, this.TaskTimeout, this.PollInterval, this.StalledAfter, this.ConceptRefreshInterval, this.SyncResendAfter, this.SyncOfflineAfter, this.SyncCallTimeout, this.NetworkCleanupMaxAge, this.WaitForGatewayTimeout} {
 		if _, err := time.ParseDuration(d); err != nil {
 			return fmt.Errorf("invalid duration %q: %w", d, err)
 		}
+	}
+	if this.WaitForGatewayOnTimeout != WaitForGatewayContinue && this.WaitForGatewayOnTimeout != WaitForGatewayFail {
+		return fmt.Errorf("wait_for_gateway_on_timeout must be %q or %q, not %q", WaitForGatewayContinue, WaitForGatewayFail, this.WaitForGatewayOnTimeout)
+	}
+	if Duration(this.WaitForGatewayTimeout) <= 0 {
+		return fmt.Errorf("wait_for_gateway_timeout must be positive")
 	}
 	if this.PprofPort < 0 || this.PprofPort > 65535 {
 		return fmt.Errorf("pprof_port must be between 0 and 65535")

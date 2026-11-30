@@ -214,15 +214,25 @@ type Job struct {
 	LockUntil  time.Time
 	LastError  string
 	CreatedAt  time.Time
+	// the output an asynchronous task announced, which completes it when its answer brings none,
+	// and since when it waits; zero while it does not
+	Output       map[string]any
+	WaitingSince time.Time
 }
 
-const jobColumns = "id, instance_id, run, token_id, element_id, task_type, input, state, attempt, retries, timeout_ms, due_at, lock_owner, lock_until, last_error, created_at"
+const jobColumns = "id, instance_id, run, token_id, element_id, task_type, input, state, attempt, retries, timeout_ms, due_at, lock_owner, lock_until, last_error, created_at, output, waiting_since"
 
 func scanJob(row interface{ Scan(...any) error }) (j Job, err error) {
-	var input string
-	var timeout, due, lockUntil, created int64
-	err = row.Scan(&j.Id, &j.InstanceId, &j.Run, &j.TokenId, &j.ElementId, &j.TaskType, &input, &j.State, &j.Attempt, &j.Retries, &timeout, &due, &j.LockOwner, &lockUntil, &j.LastError, &created)
+	var input, output string
+	var timeout, due, lockUntil, created, waitingSince int64
+	err = row.Scan(&j.Id, &j.InstanceId, &j.Run, &j.TokenId, &j.ElementId, &j.TaskType, &input, &j.State, &j.Attempt, &j.Retries, &timeout, &due, &j.LockOwner, &lockUntil, &j.LastError, &created, &output, &waitingSince)
 	j.Input = fromJson[map[string]any](input)
+	if output != "" {
+		j.Output = fromJson[map[string]any](output)
+	}
+	if waitingSince > 0 {
+		j.WaitingSince = fromMillis(waitingSince)
+	}
 	j.Timeout = time.Duration(timeout) * time.Millisecond
 	j.DueAt = fromMillis(due)
 	j.LockUntil = fromMillis(lockUntil)
@@ -231,9 +241,15 @@ func scanJob(row interface{ Scan(...any) error }) (j Job, err error) {
 }
 
 func (this *Tx) SaveJob(j Job) error {
-	_, err := this.exec("INSERT INTO jobs ("+jobColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "+
-		"ON CONFLICT (id) DO UPDATE SET state = excluded.state, attempt = excluded.attempt, due_at = excluded.due_at, lock_owner = excluded.lock_owner, lock_until = excluded.lock_until, last_error = excluded.last_error",
-		j.Id, j.InstanceId, j.Run, j.TokenId, j.ElementId, j.TaskType, toJson(j.Input), j.State, j.Attempt, j.Retries, j.Timeout.Milliseconds(), millis(j.DueAt), j.LockOwner, millis(j.LockUntil), j.LastError, millis(j.CreatedAt))
+	output := ""
+	if j.Output != nil {
+		output = toJson(j.Output)
+	}
+	_, err := this.exec("INSERT INTO jobs ("+jobColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "+
+		"ON CONFLICT (id) DO UPDATE SET state = excluded.state, attempt = excluded.attempt, due_at = excluded.due_at, lock_owner = excluded.lock_owner, lock_until = excluded.lock_until, last_error = excluded.last_error, "+
+		"output = excluded.output, waiting_since = excluded.waiting_since",
+		j.Id, j.InstanceId, j.Run, j.TokenId, j.ElementId, j.TaskType, toJson(j.Input), j.State, j.Attempt, j.Retries, j.Timeout.Milliseconds(), millis(j.DueAt), j.LockOwner, millis(j.LockUntil), j.LastError, millis(j.CreatedAt),
+		output, snapshotMillis(j.WaitingSince))
 	return err
 }
 

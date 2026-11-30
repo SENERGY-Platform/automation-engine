@@ -382,6 +382,52 @@ func TestDesiredStateIsSentAgainAfterLosses(t *testing.T) {
 // device of the gateway and prefer_fog_deployment; it returns the outputs of the module
 func deployPreferringTheGateway(t *testing.T, configure ...func(*configuration.Config)) (*env, map[string]any) {
 	t.Helper()
+	e, modelId := newDeviceEnv(t, configure...)
+	c := e.cloud.Controller
+	service, err := c.CreateDeployment(ctx, alice, "smart-services", model.DeploymentInput{Xml: b.Process(
+		b.Start("start"),
+		b.Service("deploy", "process_deployment",
+			b.InText("process_deployment.process_model_id", modelId),
+			b.InText("process_deployment.prefer_fog_deployment", "true"),
+			b.InText("process_deployment.work.selection", `{"device_selection":{"device_id":"d1"}}`),
+			b.OutScript("fog", "is_fog_deployment"), b.OutScript("hub", "fog_hub"), b.OutScript("deployment", "process_deployment_id")),
+		b.End("end"), b.Flow("start", "deploy"), b.Flow("deploy", "end"),
+	)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := c.StartInstance(ctx, alice, "smart-services", model.StartInstanceInput{DeploymentId: service.Id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values map[string]any
+	e.waitFor("the smart service", func() bool {
+		var current model.Instance
+		current, values = e.smartService(inst.Id)
+		return current.State != model.StateRunning
+	})
+	if incidents, _ := c.ListIncidents(ctx, alice, "smart-services", model.IncidentListOptions{InstanceId: inst.Id}); len(incidents.Items) > 0 {
+		t.Fatalf("the smart service has incidents: %+v", incidents.Items)
+	}
+	return e, values
+}
+
+// smartService reads an instance of the namespace smart-services with its variables
+func (this *env) smartService(id string) (model.Instance, map[string]any) {
+	c := this.cloud.Controller
+	current, _ := c.GetInstance(ctx, alice, "smart-services", id)
+	vars, _ := c.GetVariables(ctx, alice, "smart-services", id)
+	values := map[string]any{}
+	for _, v := range vars {
+		values[v.Name] = v.Value
+	}
+	return current, values
+}
+
+// newDeviceEnv is an environment whose gateway carries the device d1 in device-repository, with a
+// model of a process that waits for an event of d1, which prefer_fog_deployment puts on the gateway
+func newDeviceEnv(t *testing.T, configure ...func(*configuration.Config)) (*env, string) {
+	t.Helper()
 	output := []models.Content{{ContentVariable: models.ContentVariable{Name: "value", FunctionId: measuring, AspectId: "air"}}}
 	answers := map[string]any{
 		"/hubs/" + network:  models.Hub{Id: network, DeviceIds: []string{"d1"}},
@@ -410,36 +456,7 @@ func deployPreferringTheGateway(t *testing.T, configure ...func(*configuration.C
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := c.CreateDeployment(ctx, alice, "smart-services", model.DeploymentInput{Xml: b.Process(
-		b.Start("start"),
-		b.Service("deploy", "process_deployment",
-			b.InText("process_deployment.process_model_id", m.Id),
-			b.InText("process_deployment.prefer_fog_deployment", "true"),
-			b.InText("process_deployment.work.selection", `{"device_selection":{"device_id":"d1"}}`),
-			b.OutScript("fog", "is_fog_deployment"), b.OutScript("hub", "fog_hub"), b.OutScript("deployment", "process_deployment_id")),
-		b.End("end"), b.Flow("start", "deploy"), b.Flow("deploy", "end"),
-	)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	inst, err := c.StartInstance(ctx, alice, "smart-services", model.StartInstanceInput{DeploymentId: service.Id})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var values map[string]any
-	e.waitFor("the smart service", func() bool {
-		current, _ := c.GetInstance(ctx, alice, "smart-services", inst.Id)
-		vars, _ := c.GetVariables(ctx, alice, "smart-services", inst.Id)
-		values = map[string]any{}
-		for _, v := range vars {
-			values[v.Name] = v.Value
-		}
-		return current.State != model.StateRunning
-	})
-	if incidents, _ := c.ListIncidents(ctx, alice, "smart-services", model.IncidentListOptions{InstanceId: inst.Id}); len(incidents.Items) > 0 {
-		t.Fatalf("the smart service has incidents: %+v", incidents.Items)
-	}
-	return e, values
+	return e, m.Id
 }
 
 // A smart service deploys with prefer_fog_deployment to the first gateway that carries every

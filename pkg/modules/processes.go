@@ -27,6 +27,7 @@ import (
 
 	"github.com/SENERGY-Platform/automation-engine/pkg/bpmn"
 	"github.com/SENERGY-Platform/automation-engine/pkg/commons"
+	"github.com/SENERGY-Platform/automation-engine/pkg/fogsync"
 	"github.com/SENERGY-Platform/automation-engine/pkg/model"
 	"github.com/SENERGY-Platform/automation-engine/pkg/store"
 	"github.com/SENERGY-Platform/models/go/models"
@@ -264,6 +265,32 @@ func (this *deployHandler) Do(ctx context.Context, task Task) (modules []model.M
 	modules = []model.Module{{Id: moduleId, ModuleType: TypeProcessDeployment, Data: moduleData, Keys: keys,
 		DeleteInfo: &model.ModuleDeleteInfo{UserId: p.owner, Resource: &model.ResourceRef{Kind: model.ResourceDeployment, Namespace: p.namespace, Id: result.Id}}}}
 	return modules, map[string]any{"process_deployment_id": result.Id, "done_event": done, "is_fog_deployment": result.NetworkId != "", "fog_hub": result.NetworkId}, nil
+}
+
+// waits for a deployment on a gateway, see gatewayWaiter
+func (this *deployHandler) waits(_ context.Context, task Task, outputs map[string]any) (bool, error) {
+	if fog, _ := outputs["is_fog_deployment"].(bool); !fog {
+		return false, nil
+	}
+	return this.runtime.waitsForGateway(task, deployPrefix), nil
+}
+
+// acknowledged once the gateway applied the current version of the deployment; a deployment
+// the cloud no longer desires there, e.g. deleted meanwhile, has nothing to wait for
+func (this *deployHandler) acknowledged(tx *store.Tx, outputs map[string]any) (bool, error) {
+	id, _ := outputs["process_deployment_id"].(string)
+	network, _ := outputs["fog_hub"].(string)
+	d, found, err := tx.GetDesired(network, fogsync.ResourceDeployment, id)
+	if err != nil || !found || d.Deleted {
+		return true, err
+	}
+	if d.AppliedVersion < d.Version {
+		return false, nil
+	}
+	if d.Error != "" {
+		return false, fmt.Errorf("deployment %v failed on gateway %v: %v", id, network, d.Error)
+	}
+	return true, nil
 }
 
 // replacementNamespace derives the ids of replacement deployments
@@ -613,6 +640,54 @@ func (this *startHandler) Do(ctx context.Context, task Task) (modules []model.Mo
 	modules = []model.Module{{Id: task.ModuleId(), ModuleType: TypeProcessDeploymentStart, Data: data, Keys: []string{},
 		DeleteInfo: &model.ModuleDeleteInfo{UserId: p.owner, Resource: &model.ResourceRef{Kind: model.ResourceInstance, Namespace: p.namespace, Id: inst.Id}}}}
 	return modules, map[string]any{"process_instance_id": inst.Id, "business_key": inst.Id}, nil
+}
+
+// waits for a start on a gateway, see gatewayWaiter
+func (this *startHandler) waits(ctx context.Context, task Task, outputs map[string]any) (wait bool, err error) {
+	if !this.runtime.waitsForGateway(task, startPrefix) {
+		return false, nil
+	}
+	id, _ := outputs["process_instance_id"].(string)
+	err = this.runtime.store.Tx(ctx, func(tx *store.Tx) error {
+		inst, err := tx.GetInstance(id, false)
+		wait = err == nil && inst.NetworkId != ""
+		return ignoreNotFound(err)
+	})
+	return wait, err
+}
+
+// acknowledged once the gateway has started the instance; the user can work with it from then on,
+// before the cloud learns that it runs. A start the gateway refused ends the instance with an
+// incident and is forgotten (SNRGY-3689), as is the start of an instance the gateway reported as
+// ended; an instance that is gone has nothing to wait for.
+func (this *startHandler) acknowledged(tx *store.Tx, outputs map[string]any) (bool, error) {
+	id, _ := outputs["process_instance_id"].(string)
+	inst, err := tx.GetInstance(id, false)
+	if err != nil {
+		return true, ignoreNotFound(err)
+	}
+	d, found, err := tx.GetDesired(inst.NetworkId, fogsync.ResourceInstance, id)
+	if err != nil {
+		return false, err
+	}
+	switch {
+	case !found && inst.State == model.StateIncident:
+		return false, fmt.Errorf("instance %v on gateway %v ended with an incident: %v", id, inst.NetworkId, inst.EndReason)
+	case !found:
+		return true, nil
+	case d.AppliedVersion < d.Version:
+		return false, nil
+	case d.Error != "":
+		return false, fmt.Errorf("instance %v did not start on gateway %v: %v", id, inst.NetworkId, d.Error)
+	}
+	return true, nil
+}
+
+func ignoreNotFound(err error) error {
+	if errors.Is(err, model.ErrNotFound) {
+		return nil
+	}
+	return err
 }
 
 // checkDeployment reports a deployment that no longer exists

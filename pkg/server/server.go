@@ -875,5 +875,7 @@ func moduleSettings(config configuration.Config, iot devicerepositoryclient.Inte
 		AnalyticsGroupPathPrefix: config.AnalyticsGroupPathPrefix, AnalyticsImportPathPrefix: config.AnalyticsImportPathPrefix,
 		AnalyticsRemoveImportPathRoot: config.AnalyticsRemoveImportPathRoot, DeviceGroupNamePrefix: config.DeviceGroupNamePrefix,
 		DeviceGroupAttributeOrigin: config.DeviceGroupAttributeOrigin, InfoAdditionalModuleDataFields: config.InfoAdditionalModuleDataFields,
+		WaitForGateway: config.WaitForGateway, WaitForGatewayTimeout: configuration.Duration(config.WaitForGatewayTimeout),
+		WaitForGatewayFailOnTimeout: config.WaitForGatewayOnTimeout == configuration.WaitForGatewayFail,
 	}
 }

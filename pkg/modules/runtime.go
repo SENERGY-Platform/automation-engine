@@ -68,6 +68,12 @@ type Settings struct {
 	DeviceGroupAttributeOrigin string
 
 	InfoAdditionalModuleDataFields bool
+
+	// whether process tasks wait for the gateway by default, for how long, and whether a timeout
+	// fails the task instead of completing it (SNRGY-5158)
+	WaitForGateway              bool
+	WaitForGatewayTimeout       time.Duration
+	WaitForGatewayFailOnTimeout bool
 }
 
 // Task types of the former module workers (TASK-22 to TASK-26).
@@ -293,12 +299,81 @@ func (this *moduleType) Execute(ctx context.Context, task engine.Task) (engine.T
 	if len(changes) > 0 {
 		effects.Variables = changes
 	}
-	// a done event, e.g. deployment_done_<id> or permission_done_<group>, arrives once the
-	// instance waits for it; nothing sends it otherwise (SMS-04, SMS-05)
-	if done, ok := outputs["done_event"].(string); ok && done != "" {
-		effects.Messages = append(effects.Messages, done)
+	if w, ok := this.handler.(gatewayWaiter); ok {
+		wait, err := w.waits(ctx, moduleTask, outputs)
+		if err != nil {
+			return engine.TaskResult{}, err
+		}
+		if wait {
+			// modules and variables now, so that the resource is removed with the instance while
+			// the task waits; the done event with the completion, see OnTimeout
+			return engine.TaskResult{Output: outputs, Async: true, WaitUntil: rt.now().Add(gatewayPoll), Effects: effects}, nil
+		}
 	}
+	effects.Messages = doneEvent(outputs)
 	return engine.TaskResult{Output: outputs, Effects: effects}, nil
+}
+
+// doneEvent is the message of a done event, e.g. deployment_done_<id> or permission_done_<group>,
+// which arrives once the instance waits for it; nothing sends it otherwise (SMS-04, SMS-05)
+func doneEvent(outputs map[string]any) []string {
+	if done, ok := outputs["done_event"].(string); ok && done != "" {
+		return []string{done}
+	}
+	return nil
+}
+
+// gatewayPoll is how often a task that waits for its gateway checks the acknowledgement
+const gatewayPoll = time.Second
+
+// gatewayWaiter is implemented by handlers whose resource can go to a gateway: their task
+// completes once the gateway has acknowledged it, so that the user can work with it, unless the
+// task input or the configuration says not to wait (SNRGY-5158). Both read the output of the
+// task, the one waits from the execution, the other while the task waits.
+type gatewayWaiter interface {
+	// waits tells whether the task waits for the gateway
+	waits(ctx context.Context, task Task, outputs map[string]any) (bool, error)
+	// acknowledged tells whether the gateway has acknowledged the resource; an error tells why it
+	// could not apply it
+	acknowledged(tx *store.Tx, outputs map[string]any) (bool, error)
+}
+
+// waitsForGateway reads <prefix>wait_for_gateway; without a value the configuration decides
+func (this *Runtime) waitsForGateway(task Task, prefix string) bool {
+	if v, ok := task.Inputs[prefix+"wait_for_gateway"]; ok && v != nil && v != "" {
+		wait, _ := boolInput(task, prefix+"wait_for_gateway")
+		return wait
+	}
+	return this.settings.WaitForGateway
+}
+
+// OnTimeout checks whether the gateway has acknowledged what a waiting task created. The task
+// completes when it has; after the configured time without, it completes with a warning or fails
+// with an incident, as configured. A resource the gateway could not apply fails the task without
+// retries, a new deployment or start would only fail again.
+func (this *moduleType) OnTimeout(ctx context.Context, tx *store.Tx, task engine.Task) (*engine.TaskResult, error) {
+	w, ok := this.handler.(gatewayWaiter)
+	if !ok || task.WaitingSince.IsZero() {
+		// an execution that ran past its timeout, as before: a failed attempt
+		return nil, nil
+	}
+	rt := this.runtime
+	done, err := w.acknowledged(tx, task.Output)
+	if err != nil {
+		return nil, &engine.Failed{Err: &engine.PermanentError{Message: err.Error()}}
+	}
+	if !done {
+		waited := rt.now().Sub(task.WaitingSince)
+		if waited < rt.settings.WaitForGatewayTimeout {
+			return &engine.TaskResult{Async: true, WaitUntil: rt.now().Add(gatewayPoll)}, nil
+		}
+		message := fmt.Sprintf("the gateway did not acknowledge within %v", rt.settings.WaitForGatewayTimeout)
+		if rt.settings.WaitForGatewayFailOnTimeout {
+			return nil, &engine.Failed{Err: &engine.PermanentError{Message: message}}
+		}
+		rt.logger.WarnContext(ctx, message+", the task completes without", "task_type", this.name, "instance_id", task.InstanceId, "element_id", task.ElementId)
+	}
+	return &engine.TaskResult{Effects: &engine.Effects{Messages: doneEvent(task.Output)}}, nil
 }
 
 // listParameters names the start fields of the instance's process that take a multiple

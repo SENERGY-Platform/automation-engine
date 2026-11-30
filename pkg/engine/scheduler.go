@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"sync"
 	"time"
@@ -219,6 +220,10 @@ func (this *Engine) claim(ctx context.Context, jobId string, now time.Time) (res
 		case job.State == store.JobPending && !job.DueAt.After(now):
 		case job.State != store.JobPending && !job.LockUntil.After(now):
 			result, err := this.timeoutResult(ctx, tx, inst, *job)
+			var failed *Failed
+			if errors.As(err, &failed) {
+				return this.failAfterTimeout(tx, &inst, job, failed.Err.Error(), IsPermanent(failed.Err), variablesOf(failed.Err))
+			}
 			if err != nil {
 				return err
 			}
@@ -237,29 +242,19 @@ func (this *Engine) claim(ctx context.Context, jobId string, now time.Time) (res
 				if err != nil {
 					return err
 				}
-				if err = r.completeTask(*job, result.Output); err != nil {
+				if result.Effects != nil {
+					if err = r.applyEffects(*job, *result.Effects); err != nil {
+						return err
+					}
+				}
+				if err = r.completeTask(*job, announced(*job, result.Output)); err != nil {
 					if err = r.handle(err); err != nil {
 						return err
 					}
 				}
 				return r.finish()
 			}
-			r, err := this.newRunner(tx, &inst)
-			if err != nil {
-				return err
-			}
-			retry, err := r.failJob(job, fmt.Sprintf("task timed out after %v", job.Timeout), false, nil)
-			if err != nil {
-				// an incident at the error boundary event the timeout led to
-				if err = r.handle(err); err != nil {
-					return err
-				}
-			}
-			if err = r.finish(); err != nil || !retry {
-				return err
-			}
-			// the retry is due after the backoff
-			return nil
+			return this.failAfterTimeout(tx, &inst, job, fmt.Sprintf("task timed out after %v", job.Timeout), false, nil)
 		default:
 			return nil
 		}
@@ -271,6 +266,8 @@ func (this *Engine) claim(ctx context.Context, jobId string, now time.Time) (res
 		if !again {
 			job.Attempt++
 		}
+		// an execution announces its output anew
+		job.Output, job.WaitingSince = nil, time.Time{}
 		job.LockOwner = this.config.ReplicaId + "/" + uuid.NewString()
 		job.LockUntil = now.Add(job.Timeout)
 		if err = tx.SaveJob(*job); err != nil {
@@ -280,6 +277,33 @@ func (this *Engine) claim(ctx context.Context, jobId string, now time.Time) (res
 		return nil
 	})
 	return result, err
+}
+
+// failAfterTimeout fails the attempt of a job whose lock expired; it is retried after the backoff
+// or becomes an incident, possibly at an error boundary event
+func (this *Engine) failAfterTimeout(tx *store.Tx, inst *store.Instance, job *store.Job, message string, permanent bool, variables map[string]any) error {
+	r, err := this.newRunner(tx, inst)
+	if err != nil {
+		return err
+	}
+	if _, err = r.failJob(job, message, permanent, variables); err != nil {
+		// an incident at the error boundary event the failure led to
+		if err = r.handle(err); err != nil {
+			return err
+		}
+	}
+	return r.finish()
+}
+
+// announced is the output that completes a job: the output its asynchronous execution announced,
+// overlaid by that of the answer
+func announced(job store.Job, output map[string]any) map[string]any {
+	if len(job.Output) == 0 {
+		return output
+	}
+	result := maps.Clone(job.Output)
+	maps.Copy(result, output)
+	return result
 }
 
 func rootOf(inst store.Instance) string {
@@ -302,6 +326,7 @@ func taskOf(job store.Job, inst store.Instance, version *cachedVersion) Task {
 		JobId: job.Id, InstanceId: inst.Id, Run: inst.Run, Namespace: inst.Namespace, DeploymentId: inst.DeploymentId,
 		ElementId: job.ElementId, TaskType: job.TaskType, Owner: inst.Owner, Input: job.Input, Attributes: attributes,
 		Attempt: job.Attempt, Retries: job.Retries, Timeout: job.Timeout, Selection: selection, RootInstanceId: rootOf(inst),
+		Output: job.Output, WaitingSince: job.WaitingSince,
 	}
 }
 
@@ -372,17 +397,7 @@ func (this *Engine) execute(ctx context.Context, c claimed) (err error) {
 		return nil
 	}
 	if taskErr == nil && result.Async {
-		return this.store.Tx(spanCtx, func(tx *store.Tx) error {
-			job, err := tx.GetJob(c.job.Id)
-			if err != nil || job == nil || job.LockOwner != c.job.LockOwner || job.State != store.JobRunning {
-				return err
-			}
-			job.State = store.JobWaiting
-			if !result.WaitUntil.IsZero() && result.WaitUntil.Before(job.LockUntil) {
-				job.LockUntil = result.WaitUntil
-			}
-			return tx.SaveJob(*job)
-		})
+		return this.wait(spanCtx, taskType, c, result)
 	}
 	applied, err := this.finishJob(spanCtx, c.job.Id, c.job.LockOwner, result, taskErr, false)
 	if !applied && taskErr == nil && result.Effects != nil {
@@ -392,6 +407,60 @@ func (this *Engine) execute(ctx context.Context, c claimed) (err error) {
 				reason = errors.New("the task result was not applied, the instance no longer waits for it")
 			}
 			undoer.Undo(context.WithoutCancel(spanCtx), c.task, result.Effects, reason)
+		}
+	}
+	return err
+}
+
+// wait lets a job whose execution announced an asynchronous answer wait for it. The effects of
+// the execution are applied now and its output is kept for the answer, see TaskResult; effects
+// the engine could not apply are undone as for a completion.
+func (this *Engine) wait(ctx context.Context, taskType TaskType, c claimed, result TaskResult) error {
+	applied := false
+	err := this.store.Tx(ctx, func(tx *store.Tx) error {
+		applied = false
+		job, err := tx.GetJob(c.job.Id)
+		if err != nil || job == nil || job.LockOwner != c.job.LockOwner || job.State != store.JobRunning {
+			return err
+		}
+		var r *runner
+		if result.Effects != nil {
+			// locked like a completion, so that the effects apply to a running instance only
+			inst, err := tx.GetInstance(job.InstanceId, true)
+			if err != nil {
+				return ignoreNotFound(err)
+			}
+			job, err = tx.GetJob(c.job.Id)
+			if err != nil || job == nil || job.LockOwner != c.job.LockOwner || job.State != store.JobRunning || inst.State != model.StateRunning {
+				return err
+			}
+			if r, err = this.newRunner(tx, &inst); err != nil {
+				return err
+			}
+			if err = r.applyEffects(*job, *result.Effects); err != nil {
+				return err
+			}
+		}
+		job.State, job.Output, job.WaitingSince = store.JobWaiting, result.Output, this.now()
+		if !result.WaitUntil.IsZero() && result.WaitUntil.Before(job.LockUntil) {
+			job.LockUntil = result.WaitUntil
+		}
+		if err = tx.SaveJob(*job); err != nil {
+			return err
+		}
+		applied = true
+		if r != nil {
+			return r.finish()
+		}
+		return nil
+	})
+	if (!applied || err != nil) && result.Effects != nil {
+		if undoer, ok := taskType.(Undoer); ok {
+			reason := err
+			if reason == nil {
+				reason = errors.New("the task result was not applied, the instance no longer waits for it")
+			}
+			undoer.Undo(context.WithoutCancel(ctx), c.task, result.Effects, reason)
 		}
 	}
 	return err
@@ -439,7 +508,7 @@ func (this *Engine) finishJob(ctx context.Context, jobId string, lockOwner strin
 					return err
 				}
 			}
-			err = r.completeTask(*job, result.Output)
+			err = r.completeTask(*job, announced(*job, result.Output))
 		}
 		if err != nil {
 			if err = r.handle(err); err != nil {

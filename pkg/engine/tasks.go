@@ -64,6 +64,10 @@ type Task struct {
 	// the instance modules and shared variables belong to: the parent of a maintenance procedure,
 	// otherwise the instance itself (SMS-13)
 	RootInstanceId string
+	// of an asynchronous task that waits: the output its execution announced, and since when it
+	// waits; for TimeoutHandler.OnTimeout
+	Output       map[string]any
+	WaitingSince time.Time
 }
 
 // TaskResult completes a task with output variables, or announces an asynchronous answer
@@ -77,7 +81,10 @@ type TaskResult struct {
 	// Task.Timeout lets the timeout happen then instead, e.g. at the end of the first of several
 	// answer windows of a device group (SNRGY-5093).
 	WaitUntil time.Time
-	// changes besides the output, applied in the transaction that completes the task
+	// changes besides the output, applied in the transaction that completes the task. With Async
+	// from Execute, they are applied when the task starts waiting, and Output is kept with the job:
+	// the answer completes the task with it, overlaid by an output of its own, e.g. a module task
+	// that waits for its resource on a gateway (SNRGY-5158).
 	Effects *Effects
 }
 
@@ -155,10 +162,27 @@ type FailureVariables interface {
 // attempt. A result with Async keeps a waiting task in progress without counting an attempt and
 // without backoff: it waits until WaitUntil, or with a zero WaitUntil the engine executes it
 // again at once in the same attempt with a new lock for Task.Timeout, e.g. to ask the next
-// device of a group. Any other result completes the task. It runs inside the
-// transaction of the engine and must use tx instead of opening its own.
+// device of a group. Any other result completes the task, with its effects and the output the
+// task announced, see TaskResult. A *Failed error fails the attempt with its error instead of
+// the timeout. It runs inside the transaction of the engine and must use tx instead of opening
+// its own.
 type TimeoutHandler interface {
 	OnTimeout(ctx context.Context, tx *store.Tx, task Task) (*TaskResult, error)
+}
+
+// Failed is returned by TimeoutHandler.OnTimeout to fail the attempt with Err, e.g. when what the
+// task waits for failed. A PermanentError skips the remaining retries, variables attached with
+// WithVariables reach the error boundary event.
+type Failed struct {
+	Err error
+}
+
+func (this *Failed) Error() string {
+	return this.Err.Error()
+}
+
+func (this *Failed) Unwrap() error {
+	return this.Err
 }
 
 // JobDefaults is implemented by task types that derive retries or a timeout from the task
