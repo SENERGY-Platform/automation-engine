@@ -120,13 +120,17 @@ type IdsInput struct {
 type InstanceListOptions struct {
 	PageOptions
 	// "running", "finished" or empty for all
-	State          string   `json:"state,omitempty"`
-	DeploymentId   string   `json:"deployment_id,omitempty"`
-	DeploymentName string   `json:"deployment_name,omitempty"`
-	ModelId        string   `json:"model_id,omitempty"`
-	Ids            []string `json:"ids,omitempty"`
-	Owner          string   `json:"owner,omitempty"`
-	Sort           string   `json:"sort,omitempty"`
+	State          string `json:"state,omitempty"`
+	DeploymentId   string `json:"deployment_id,omitempty"`
+	DeploymentName string `json:"deployment_name,omitempty"`
+	// only instances of deployments whose name is exactly this, whatever version the instance runs
+	DeploymentNameExact string `json:"deployment_name_exact,omitempty"`
+	// case-insensitive substring of the instance name, matched literally
+	Search  string   `json:"search,omitempty"`
+	ModelId string   `json:"model_id,omitempty"`
+	Ids     []string `json:"ids,omitempty"`
+	Owner   string   `json:"owner,omitempty"`
+	Sort    string   `json:"sort,omitempty"`
 	// "cloud" lists instances of the cloud, a network id those of a gateway, empty all (API-05)
 	NetworkId string `json:"network_id,omitempty"`
 }

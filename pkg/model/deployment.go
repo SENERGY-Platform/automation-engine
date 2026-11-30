@@ -122,8 +122,10 @@ type DeploymentListOptions struct {
 	Sort    string   `json:"sort,omitempty"`
 	Ids     []string `json:"ids,omitempty"`
 	ModelId string   `json:"model_id,omitempty"`
-	Owner   string   `json:"owner,omitempty"`
-	Source  string   `json:"source,omitempty"`
+	// leaves out the deployments of this model; ignored if empty, combined with ModelId both apply
+	ExcludeModelId string `json:"exclude_model_id,omitempty"`
+	Owner          string `json:"owner,omitempty"`
+	Source         string `json:"source,omitempty"`
 	// "cloud" lists deployments of the cloud, a network id those of a gateway, empty all (API-05)
 	NetworkId string `json:"network_id,omitempty"`
 }

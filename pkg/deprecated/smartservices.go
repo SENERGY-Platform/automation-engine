@@ -793,6 +793,12 @@ func (this *Handler) getExtendedRelease(w http.ResponseWriter, r *http.Request) 
 
 // releases lists the releases with the parameters of smart-service-repository; latest=true
 // lists the current versions only, otherwise the older versions follow each deployment
+// withIds is the filter of a release list for the given ids, in one page
+func withIds(options model.DeploymentListOptions, ids []string, page model.PageOptions) model.DeploymentListOptions {
+	options.Ids, options.PageOptions = ids, page
+	return options
+}
+
 func (this *Handler) releases(r *http.Request) ([]model.Deployment, []model.DeploymentVersion, int, error) {
 	q := r.URL.Query()
 	limit, err := intParam(r, "limit", 100)
@@ -803,7 +809,23 @@ func (this *Handler) releases(r *http.Request) ([]model.Deployment, []model.Depl
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	options := model.DeploymentListOptions{Search: q.Get("search"), Sort: sort(q.Get("sort"), map[string]string{"name": "name", "created_at": "created_at"})}
+	options := model.DeploymentListOptions{Search: q.Get("search"), Sort: sort(q.Get("sort"), map[string]string{"name": "name", "created_at": "created_at"}),
+		ModelId: q.Get("design-id"), ExcludeModelId: q.Get("exclude-design-id")}
+	if own := q.Get("own"); own != "" {
+		isOwn, err := strconv.ParseBool(own)
+		if err != nil {
+			return nil, nil, 0, model.BadRequest("invalid own: %v", err)
+		}
+		if isOwn {
+			// the creator of a release is the owner of its deployment
+			if parsed, err := jwt.Parse(token(r)); err == nil {
+				options.Owner = parsed.GetUserId()
+			}
+			if options.Owner == "" {
+				return nil, nil, 0, unauthorizedError("unable to determine the user id of the token")
+			}
+		}
+	}
 	var deployments []model.Deployment
 	var total int
 	ids := splitList(q.Get("ids"))
@@ -811,7 +833,7 @@ func (this *Handler) releases(r *http.Request) ([]model.Deployment, []model.Depl
 	case len(ids) > 0:
 		// in the order of ids, without the ones the caller may not read, as one read per id did
 		found, err := all(func(page model.PageOptions) (model.Page[model.Deployment], error) {
-			return this.c.ListDeployments(r.Context(), token(r), smartServices, model.DeploymentListOptions{Ids: ids, PageOptions: page})
+			return this.c.ListDeployments(r.Context(), token(r), smartServices, withIds(options, ids, page))
 		})
 		if err != nil {
 			return nil, nil, 0, err
@@ -931,9 +953,12 @@ func (this *Handler) usableFlags(r *http.Request, deployments []model.Deployment
 //	@Param		search	query	string	false	"part of the name"
 //	@Param		sort	query	string	false	"name or created_at with .asc or .desc"
 //	@Param		latest	query	bool	false	"current versions only"
+//	@Param		own	query	bool	false	"only releases created by the requesting user"
+//	@Param		design-id	query	string	false	"only releases of this design"
+//	@Param		exclude-design-id	query	string	false	"leaves out the releases of this design; with design-id both apply"
 //	@Param		add-usable-flag	query	bool	false	"whether every parameter has an option"
 //	@Success	200	{array}		SmartServiceRelease
-//	@Failure	400,403,404	{string}	string
+//	@Failure	400,401,403,404	{string}	string
 //	@Router		/deprecated/smart-services/releases [get]
 func (this *Handler) listReleases(w http.ResponseWriter, r *http.Request) {
 	deployments, versions, total, err := this.releases(r)
@@ -970,9 +995,12 @@ func (this *Handler) listReleases(w http.ResponseWriter, r *http.Request) {
 //	@Param		search	query	string	false	"part of the name"
 //	@Param		ids	query	string	false	"comma separated release ids"
 //	@Param		latest	query	bool	false	"current versions only"
+//	@Param		own	query	bool	false	"only releases created by the requesting user"
+//	@Param		design-id	query	string	false	"only releases of this design"
+//	@Param		exclude-design-id	query	string	false	"leaves out the releases of this design; with design-id both apply"
 //	@Param		add-usable-flag	query	bool	false	"whether every parameter has an option"
 //	@Success	200	{array}		SmartServiceReleaseExtended
-//	@Failure	400,403,404	{string}	string
+//	@Failure	400,401,403,404	{string}	string
 //	@Router		/deprecated/smart-services/extended-releases [get]
 func (this *Handler) listExtendedReleases(w http.ResponseWriter, r *http.Request) {
 	deployments, versions, total, err := this.releases(r)
@@ -1276,6 +1304,8 @@ func (this *Handler) createSmartServiceInstance(w http.ResponseWriter, r *http.R
 //	@Param		offset	query	int	false	"offset"
 //	@Param		sort	query	string	false	"name or created_at with .asc or .desc"
 //	@Param		release-id	query	string	false	"release id"
+//	@Param		release-name	query	string	false	"only instances of releases with exactly this name, older versions included; an unknown name gives an empty list; with release-id both apply"
+//	@Param		search	query	string	false	"case-insensitive part of the instance name, matched literally"
 //	@Success	200	{array}		SmartServiceInstance
 //	@Failure	400,403,404	{string}	string
 //	@Router		/deprecated/smart-services/instances [get]
@@ -1291,7 +1321,8 @@ func (this *Handler) listSmartServiceInstances(w http.ResponseWriter, r *http.Re
 		writeError(w, err)
 		return
 	}
-	options := model.InstanceListOptions{Sort: sort(firstNonEmpty(q.Get("sort"), "name.asc"), map[string]string{"name": "name", "created_at": "created_at"})}
+	options := model.InstanceListOptions{Sort: sort(firstNonEmpty(q.Get("sort"), "name.asc"), map[string]string{"name": "name", "created_at": "created_at"}),
+		Search: strings.TrimSpace(q.Get("search")), DeploymentNameExact: q.Get("release-name")}
 	if releaseId := q.Get("release-id"); releaseId != "" {
 		options.DeploymentId, _ = parseRelease(releaseId)
 	}

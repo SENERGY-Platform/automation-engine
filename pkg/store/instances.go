@@ -156,6 +156,10 @@ func (this *Tx) ListInstances(namespace string, options model.InstanceListOption
 		w.add("deployment_id = ?", options.DeploymentId)
 	}
 	w.search(options.DeploymentName, "deployment_name")
+	w.search(options.Search, "name")
+	if options.DeploymentNameExact != "" {
+		w.add("deployment_id IN (SELECT id FROM deployments WHERE namespace = ? AND name = ?)", namespace, options.DeploymentNameExact)
+	}
 	if options.ModelId != "" {
 		w.add("model_id = ?", options.ModelId)
 	}

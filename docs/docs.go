@@ -4859,6 +4859,24 @@ const docTemplate = `{
                     },
                     {
                         "type": "boolean",
+                        "description": "only releases created by the requesting user",
+                        "name": "own",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "only releases of this design",
+                        "name": "design-id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "leaves out the releases of this design; with design-id both apply",
+                        "name": "exclude-design-id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
                         "description": "whether every parameter has an option",
                         "name": "add-usable-flag",
                         "in": "query"
@@ -4876,6 +4894,12 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
                         "schema": {
                             "type": "string"
                         }
@@ -4985,6 +5009,18 @@ const docTemplate = `{
                         "type": "string",
                         "description": "release id",
                         "name": "release-id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "only instances of releases with exactly this name, older versions included; an unknown name gives an empty list; with release-id both apply",
+                        "name": "release-name",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "case-insensitive part of the instance name, matched literally",
+                        "name": "search",
                         "in": "query"
                     }
                 ],
@@ -5381,6 +5417,24 @@ const docTemplate = `{
                     },
                     {
                         "type": "boolean",
+                        "description": "only releases created by the requesting user",
+                        "name": "own",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "only releases of this design",
+                        "name": "design-id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "leaves out the releases of this design; with design-id both apply",
+                        "name": "exclude-design-id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
                         "description": "whether every parameter has an option",
                         "name": "add-usable-flag",
                         "in": "query"
@@ -5398,6 +5452,12 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
                         "schema": {
                             "type": "string"
                         }

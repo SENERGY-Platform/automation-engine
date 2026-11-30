@@ -140,6 +140,9 @@ func (this *Tx) ListDeployments(namespace string, options model.DeploymentListOp
 	if options.ModelId != "" {
 		w.add("model_id = ?", options.ModelId)
 	}
+	if options.ExcludeModelId != "" {
+		w.add("(model_id IS NULL OR model_id <> ?)", options.ExcludeModelId)
+	}
 	if options.Owner != "" {
 		w.add("owner = ?", options.Owner)
 	}

@@ -114,8 +114,18 @@ func writeJson(w http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
+// unauthorizedError is answered as 401, which the model has no kind for
+type unauthorizedError string
+
+func (this unauthorizedError) Error() string { return string(this) }
+
 // writeError answers with the status of the new API and a text body, as the old services did
 func writeError(w http.ResponseWriter, err error) {
+	var unauthorized unauthorizedError
+	if errors.As(err, &unauthorized) {
+		http.Error(w, unauthorized.Error(), http.StatusUnauthorized)
+		return
+	}
 	e := model.AsError(err)
 	if errors.Is(err, context.DeadlineExceeded) {
 		e = model.Unavailable("%v", err)

@@ -6374,6 +6374,18 @@ paths:
         in: query
         name: latest
         type: boolean
+      - description: only releases created by the requesting user
+        in: query
+        name: own
+        type: boolean
+      - description: only releases of this design
+        in: query
+        name: design-id
+        type: string
+      - description: leaves out the releases of this design; with design-id both apply
+        in: query
+        name: exclude-design-id
+        type: string
       - description: whether every parameter has an option
         in: query
         name: add-usable-flag
@@ -6389,6 +6401,10 @@ paths:
             type: array
         "400":
           description: Bad Request
+          schema:
+            type: string
+        "401":
+          description: Unauthorized
           schema:
             type: string
         "403":
@@ -6456,6 +6472,15 @@ paths:
       - description: release id
         in: query
         name: release-id
+        type: string
+      - description: only instances of releases with exactly this name, older versions
+          included; an unknown name gives an empty list; with release-id both apply
+        in: query
+        name: release-name
+        type: string
+      - description: case-insensitive part of the instance name, matched literally
+        in: query
+        name: search
         type: string
       produces:
       - application/json
@@ -6708,6 +6733,18 @@ paths:
         in: query
         name: latest
         type: boolean
+      - description: only releases created by the requesting user
+        in: query
+        name: own
+        type: boolean
+      - description: only releases of this design
+        in: query
+        name: design-id
+        type: string
+      - description: leaves out the releases of this design; with design-id both apply
+        in: query
+        name: exclude-design-id
+        type: string
       - description: whether every parameter has an option
         in: query
         name: add-usable-flag
@@ -6723,6 +6760,10 @@ paths:
             type: array
         "400":
           description: Bad Request
+          schema:
+            type: string
+        "401":
+          description: Unauthorized
           schema:
             type: string
         "403":
