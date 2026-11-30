@@ -244,11 +244,20 @@ func (this *Tx) ListDesired(networkId string, kind string) (result []Desired, er
 
 // DueDesired lists resources the gateway has not applied in their version and that were not
 // sent since before, of networks in contact since contactAfter (SYNC-08).
+//
+// The start or stop of an instance that is still pending waits until the gateway has
+// acknowledged the current version of its deployment, failed or not. Deployment and start go
+// out in separate messages, possibly from different replicas over different connections, and a
+// start that reached the gateway before its deployment failed there (SNRGY-5158).
 func (this *Tx) DueDesired(before time.Time, contactAfter time.Time, limit int) ([]Desired, error) {
 	return this.desired("SELECT d.network_id, d.kind, d.id, d.version, d.deleted, d.spec, d.applied_version, d.error, d.applied_at, d.sent_at, d.updated_at "+
 		"FROM network_desired d JOIN networks n ON n.id = d.network_id "+
-		"WHERE d.applied_version < d.version AND d.sent_at < ? AND n.last_contact >= ? AND n.compatible = 1 ORDER BY d.network_id, d.kind, d.id LIMIT ?",
-		millis(before), millis(contactAfter), limit)
+		"WHERE d.applied_version < d.version AND d.sent_at < ? AND n.last_contact >= ? AND n.compatible = 1 "+
+		"AND NOT (d.kind = 'instance' AND d.deleted = 0 AND EXISTS (SELECT 1 FROM instances i JOIN network_desired w "+
+		"ON w.network_id = d.network_id AND w.kind = 'deployment' AND w.id = i.deployment_id "+
+		"WHERE i.id = d.id AND i.state = ? AND w.deleted = 0 AND w.applied_version < w.version)) "+
+		"ORDER BY d.network_id, d.kind, d.id LIMIT ?",
+		millis(before), millis(contactAfter), string(model.StatePending), limit)
 }
 
 func (this *Tx) desired(query string, args ...any) (result []Desired, err error) {

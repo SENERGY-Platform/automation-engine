@@ -441,7 +441,7 @@ func takeFaulty(tx *store.Tx, networkId string, reported []FaultyDeployment) err
 }
 
 func (this *Cloud) applied(ctx context.Context, networkId string, protocol int, results []Result) error {
-	return this.store.Tx(ctx, func(tx *store.Tx) error {
+	err := this.store.Tx(ctx, func(tx *store.Tx) error {
 		n, err := tx.LockNetwork(networkId, this.now())
 		if err != nil {
 			return err
@@ -469,6 +469,11 @@ func (this *Cloud) applied(ctx context.Context, networkId string, protocol int, 
 		}
 		return nil
 	})
+	// the starts waiting for an acknowledged deployment are due now, see store.Tx.DueDesired
+	if err == nil && slices.ContainsFunc(results, func(r Result) bool { return r.Kind == ResourceDeployment }) {
+		this.Wake()
+	}
+	return err
 }
 
 // changes takes a batch of the change stream if it continues the acknowledged position, and

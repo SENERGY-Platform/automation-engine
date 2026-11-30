@@ -100,7 +100,10 @@ func TestDeletingADeploymentWithAStartTheGatewayNeverGotLeavesNoFailedResource(t
 	if _, err = c.PutInstance(ctx, alice, "processes", "i-1", model.StartInstanceInput{DeploymentId: d.Id}); err != nil {
 		t.Fatal(err)
 	}
-	e.waitSent(fogsync.ResourceInstance, "i-1")
+	e.waitSent(fogsync.ResourceDeployment, d.Id)
+	if start, _ := e.desired(fogsync.ResourceInstance, "i-1"); !start.SentAt.IsZero() {
+		t.Fatal("the start waits until the gateway has acknowledged its deployment (SNRGY-5158)")
+	}
 	if err = c.DeleteDeployment(ctx, alice, "processes", d.Id); err != nil {
 		t.Fatal(err)
 	}
