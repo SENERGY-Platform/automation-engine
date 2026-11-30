@@ -162,6 +162,35 @@ func (this *Tx) CurrentModelVersions(namespace string, ids []string, access Acce
 	return result, nil
 }
 
+// ModelVersions reads the newest version number of the models ids, keyed by model id; a model
+// that is missing has no entry. It answers the deployments of a list in one query instead of
+// one per deployment (SNRGY-5180).
+func (this *Tx) ModelVersions(ids []string) (map[string]int, error) {
+	result := map[string]int{}
+	for _, chunk := range chunks(ids) {
+		w := &where{}
+		w.in("id", chunk)
+		rows, err := this.query("SELECT id, version FROM models"+w.String(), w.args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			var version int
+			if err = rows.Scan(&id, &version); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			result[id] = version
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
 // ListModelVersions returns versions without XML and SVG, newest first.
 func (this *Tx) ListModelVersions(modelId string, page model.PageOptions) (result model.Page[model.ModelVersion], err error) {
 	if result.Total, err = this.count("SELECT COUNT(*) FROM model_versions WHERE model_id = ?", modelId); err != nil {

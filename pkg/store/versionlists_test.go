@@ -119,6 +119,19 @@ func TestVersionsOfAListFollowTheAccess(t *testing.T) {
 					if expected := map[string]string{"own": "<own v=3/>", "shared": "<shared v=2/>"}; !reflect.DeepEqual(xml, expected) {
 						t.Errorf("current model versions: %v, want %v", xml, expected)
 					}
+
+					// the newest version of the models of a deployment list, of every namespace and
+					// owner, since the deployments were already read with their rights (SNRGY-5180)
+					latest, err := tx.ModelVersions(listIds)
+					if err != nil {
+						return err
+					}
+					if expected := map[string]int{"own": 3, "shared": 2, "foreign": 1, "gateway": 1, "other": 1}; !reflect.DeepEqual(latest, expected) {
+						t.Errorf("newest model versions: %v, want %v", latest, expected)
+					}
+					if none, err := tx.ModelVersions(nil); err != nil || len(none) != 0 {
+						t.Errorf("no ids, no versions: %v %v", none, err)
+					}
 					return nil
 				})
 				if err != nil {

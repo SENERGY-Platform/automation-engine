@@ -54,6 +54,8 @@ type Controller interface {
 	CreateDeployment(ctx context.Context, token string, namespace string, input model.DeploymentInput) (model.Deployment, error)
 	// PutDeployment creates a deployment with the given id or updates it with a new version (DEP-04)
 	PutDeployment(ctx context.Context, token string, namespace string, id string, input model.DeploymentInput) (model.Deployment, error)
+	// UpdateDeploymentModel updates a deployment to the newest version of its model (SNRGY-5180)
+	UpdateDeploymentModel(ctx context.Context, token string, namespace string, id string, input model.ModelUpdateInput) (model.Deployment, error)
 	GetDeployment(ctx context.Context, token string, namespace string, id string) (model.Deployment, error)
 	ListDeployments(ctx context.Context, token string, namespace string, options model.DeploymentListOptions) (model.Page[model.Deployment], error)
 	DeleteDeployment(ctx context.Context, token string, namespace string, id string) error

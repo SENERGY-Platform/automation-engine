@@ -44,9 +44,12 @@ type Deployment struct {
 	ModelId      string `json:"model_id,omitempty"`
 	ModelVersion int    `json:"model_version,omitempty"`
 	// the referenced model has been deleted; the deployment keeps its copy of the BPMN (MOD-08)
-	ModelDeleted bool   `json:"model_deleted,omitempty"`
-	Version      int    `json:"version"`
-	Source       string `json:"source,omitempty"`
+	ModelDeleted bool `json:"model_deleted,omitempty"`
+	// newest version of the referenced model, so that a client can offer the update to it
+	// (SNRGY-5180); filled on reads of the native API when the model exists, not stored
+	ModelLatestVersion int    `json:"model_latest_version,omitempty"`
+	Version            int    `json:"version"`
+	Source             string `json:"source,omitempty"`
 	// retention of history in days, 0 uses the namespace default; capped by the limits (HIST-04)
 	RetentionDays int `json:"retention_days,omitempty"`
 	// set when automatic restarts exceeded the restart policy; no automatic restarts until reset (INC-04)
@@ -111,6 +114,12 @@ type DeploymentInput struct {
 	ManagedBy string `json:"-"`
 	// the gateway that runs the deployment; empty runs it in the cloud; fixed after creation (DEP-09)
 	NetworkId string `json:"network_id,omitempty"`
+}
+
+// ModelUpdateInput updates a deployment to the newest version of its model (SNRGY-5180).
+type ModelUpdateInput struct {
+	// what happens to running instances; empty restarts them on the new version
+	UpdateStrategy UpdateStrategy `json:"update_strategy,omitempty"`
 }
 
 // DefaultDeploymentSource is the source of a deployment without one, as the engine wrapper set it

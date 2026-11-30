@@ -29,6 +29,7 @@ import (
 	"github.com/SENERGY-Platform/automation-engine/pkg/model"
 	"github.com/SENERGY-Platform/automation-engine/pkg/prepare"
 	"github.com/SENERGY-Platform/automation-engine/pkg/store"
+	"github.com/SENERGY-Platform/automation-engine/pkg/timer"
 	"github.com/SENERGY-Platform/service-commons/pkg/jwt"
 	"github.com/google/uuid"
 )
@@ -401,6 +402,147 @@ func (this *Controller) PutDeployment(ctx context.Context, token string, namespa
 	return result, err
 }
 
+// UpdateDeploymentModel updates a deployment to the newest version of its model, when its user
+// decides to, instead of following every save of the model (SNRGY-5180). The new version keeps
+// what the deployment set: name, description, source, retention, incident handling, and the
+// selections and parameters the elements of the new model version can still take. A timer the
+// model leaves empty gets the time the deployed BPMN has for it, as the deploy dialog of the
+// web-ui wrote it there; a time of the model wins. The update goes through PutDeployment, which
+// checks the rights and validates the result, so that a validation error names the elements; a
+// deployment on the newest version already is returned unchanged.
+func (this *Controller) UpdateDeploymentModel(ctx context.Context, token string, namespace string, id string, input model.ModelUpdateInput) (result model.Deployment, err error) {
+	strategy := input.UpdateStrategy
+	if strategy == "" {
+		strategy = model.UpdateRestart
+	}
+	if !strategy.Valid() {
+		return result, model.BadRequest("update_strategy must be one of stop, drain or restart")
+	}
+	_, ns, err := this.begin(token, namespace)
+	if err != nil {
+		return result, err
+	}
+	var update model.DeploymentInput
+	latest := false
+	err = this.store.Tx(ctx, func(tx *store.Tx) error {
+		if result, err = this.readDeployment(ctx, tx, token, namespace, id, Read, false); err != nil {
+			return err
+		}
+		if result.ModelId == "" {
+			return model.BadRequest("deployment %v was not deployed from a model; deploy it again from its model", id)
+		}
+		m, err := tx.GetModel(result.ModelId, false)
+		if result.ModelDeleted || isNotFound(err) {
+			return model.BadRequest("the model %v of deployment %v was deleted; deploy it again from a model", result.ModelId, id)
+		}
+		if err != nil {
+			return err
+		}
+		if result.ModelVersion >= m.Version {
+			latest = true
+			return nil
+		}
+		current, err := tx.GetDeploymentVersion(id, result.Version)
+		if err != nil {
+			return err
+		}
+		newest, err := tx.GetModelVersion(m.Id, m.Version)
+		if err != nil {
+			return err
+		}
+		handling := current.IncidentHandling
+		update = model.DeploymentInput{
+			Name: result.Name, Description: result.Description, ModelId: m.Id, ModelVersion: newest.Version, Source: result.Source,
+			RetentionDays: result.RetentionDays, IncidentHandling: &handling, NetworkId: result.NetworkId, UpdateStrategy: strategy,
+			Selections: current.Selections, Parameters: current.Parameters,
+		}
+		xml, carried := carryOverTimers(newest.Xml, current.Xml)
+		if carried {
+			// the content of the model with the times of the deployment; source() keeps the reference
+			update.Xml = xml
+		}
+		// the elements as resolve() reads them; a model it cannot read is reported by
+		// PutDeployment, after the rights on the model are checked
+		if checked, err := rewrite.Check(xml, this.engine.Rules(ns)); err == nil {
+			update.Selections, update.Parameters = keptSettings(checked.Process, current.Selections, current.Parameters)
+		}
+		return nil
+	})
+	if err != nil || latest {
+		return result, err
+	}
+	return this.PutDeployment(ctx, token, namespace, id, update)
+}
+
+// carryOverTimers fills the timers that xml leaves empty with the literal time the deployed BPMN
+// has for the same element; carried reports whether one was filled
+func carryOverTimers(xml string, deployed string) (result string, carried bool) {
+	process, _, err := bpmn.Parse(deployed)
+	if err != nil {
+		return xml, false
+	}
+	filled, _, err := bpmn.FillEmptyTimers(xml, func(elementId string) (timer.Kind, string) {
+		e := process.Element(elementId)
+		if e == nil || e.Timer == nil || e.Timer.Expression || e.Timer.Value == "" {
+			return "", ""
+		}
+		carried = true
+		return e.Timer.Kind, e.Timer.Value
+	})
+	if err != nil || !carried {
+		return xml, false
+	}
+	return filled, true
+}
+
+// keptSettings are the selections and parameters of a deployment that the elements of process
+// can still take: those of an element the model no longer has go, as do a selection of an
+// element that no longer takes one, and inputs, variables, a timer and form field defaults the
+// element no longer has. Otherwise the update would be rejected for something the user cannot
+// change through it.
+func keptSettings(process *bpmn.Process, selections map[string]model.Selection, parameters map[string]model.ElementParameters) (map[string]model.Selection, map[string]model.ElementParameters) {
+	keptSelections := map[string]model.Selection{}
+	for elementId, s := range selections {
+		if e := process.Element(elementId); e != nil && (e.IsDeviceCommand() || e.IsDeviceEvent() || e.IsDeviceConnection()) {
+			keptSelections[elementId] = s
+		}
+	}
+	keptParameters := map[string]model.ElementParameters{}
+	for elementId, params := range parameters {
+		e := process.Element(elementId)
+		if e == nil {
+			continue
+		}
+		var kept model.ElementParameters
+		for name, value := range params.Inputs {
+			if slices.ContainsFunc(e.Inputs, func(m bpmn.Mapping) bool { return m.Name == name }) {
+				if kept.Inputs == nil {
+					kept.Inputs = map[string]string{}
+				}
+				kept.Inputs[name] = value
+			}
+		}
+		if e.IsDeviceEvent() {
+			kept.Variables = params.Variables
+		}
+		if e.Timer != nil {
+			kept.Timer = params.Timer
+		}
+		for field, value := range params.Defaults {
+			if slices.ContainsFunc(e.FormFields, func(f bpmn.FormField) bool { return f.Id == field }) {
+				if kept.Defaults == nil {
+					kept.Defaults = map[string]string{}
+				}
+				kept.Defaults[field] = value
+			}
+		}
+		if len(kept.Inputs) > 0 || len(kept.Variables) > 0 || kept.Timer != "" || len(kept.Defaults) > 0 {
+			keptParameters[elementId] = kept
+		}
+	}
+	return keptSelections, keptParameters
+}
+
 func (this *Controller) readDeployment(ctx context.Context, tx *store.Tx, token string, namespace string, id string, right Right, lock bool) (model.Deployment, error) {
 	user, _, err := this.begin(token, namespace)
 	if err != nil {
@@ -418,10 +560,41 @@ func (this *Controller) readDeployment(ctx context.Context, tx *store.Tx, token 
 
 func (this *Controller) GetDeployment(ctx context.Context, token string, namespace string, id string) (result model.Deployment, err error) {
 	err = this.store.Tx(ctx, func(tx *store.Tx) error {
-		result, err = this.readDeployment(ctx, tx, token, namespace, id, Read, false)
-		return err
+		if result, err = this.readDeployment(ctx, tx, token, namespace, id, Read, false); err != nil {
+			return err
+		}
+		deployments := []model.Deployment{result}
+		if err = withLatestModelVersions(tx, deployments); err != nil {
+			return err
+		}
+		result = deployments[0]
+		return nil
 	})
 	return result, err
+}
+
+// withLatestModelVersions sets the newest version of the referenced model on deployments, with
+// one query for all of them; a deployment whose model is gone keeps 0 (SNRGY-5180)
+func withLatestModelVersions(tx *store.Tx, deployments []model.Deployment) error {
+	var ids []string
+	seen := map[string]bool{}
+	for _, d := range deployments {
+		if d.ModelId != "" && !seen[d.ModelId] {
+			seen[d.ModelId] = true
+			ids = append(ids, d.ModelId)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	versions, err := tx.ModelVersions(ids)
+	if err != nil {
+		return err
+	}
+	for i := range deployments {
+		deployments[i].ModelLatestVersion = versions[deployments[i].ModelId]
+	}
+	return nil
 }
 
 func (this *Controller) ListDeployments(ctx context.Context, token string, namespace string, options model.DeploymentListOptions) (result model.Page[model.Deployment], err error) {
@@ -434,8 +607,10 @@ func (this *Controller) ListDeployments(ctx context.Context, token string, names
 		return result, err
 	}
 	err = this.store.Tx(ctx, func(tx *store.Tx) error {
-		result, err = tx.ListDeployments(namespace, options, access)
-		return err
+		if result, err = tx.ListDeployments(namespace, options, access); err != nil {
+			return err
+		}
+		return withLatestModelVersions(tx, result.Items)
 	})
 	return result, err
 }

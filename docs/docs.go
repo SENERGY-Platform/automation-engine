@@ -298,6 +298,18 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
+                        "type": "string",
+                        "description": "the model the deployment was made from; it keeps the reference, the BPMN of the body stays its content",
+                        "name": "model_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "version of model_id, default the newest",
+                        "name": "model_version",
+                        "in": "query"
+                    },
+                    {
                         "description": "deployment",
                         "name": "deployment",
                         "in": "body",
@@ -413,6 +425,18 @@ const docTemplate = `{
                         "name": "id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "the model the deployment was made from; it keeps the reference, the BPMN of the body stays its content",
+                        "name": "model_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "version of model_id, default the newest",
+                        "name": "model_version",
+                        "in": "query"
                     },
                     {
                         "description": "deployment",
@@ -2091,6 +2115,18 @@ const docTemplate = `{
                         "type": "string",
                         "description": "source",
                         "name": "source",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "the model the deployment was made from; it keeps the reference, the BPMN of the body stays its content",
+                        "name": "model_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "version of model_id, default the newest",
+                        "name": "model_version",
                         "in": "query"
                     },
                     {
@@ -6960,6 +6996,82 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/model.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/namespaces/{ns}/deployments/{id}/model-update": {
+            "post": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Creates a new version from the newest version of the model the deployment refers to (model_id). It keeps name, description, source, retention, incident handling, and the selections and parameters of the elements the model still has; those of removed elements are dropped. A timer the model leaves empty keeps the time the deployment has for it, e.g. from the deploy dialog; a time of the model wins. update_strategy decides about running instances, default restart. A deployment on the newest version already is returned unchanged. 400 if the deployment refers to no model or its model was deleted, or if the new version does not validate, e.g. a new device task without selection (issues name the elements).",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "deployments"
+                ],
+                "summary": "update a deployment to the newest version of its model",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "namespace",
+                        "name": "ns",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "deployment id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "update strategy",
+                        "name": "body",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/model.ModelUpdateInput"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/model.Deployment"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/model.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/model.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/model.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/model.Error"
                         }
@@ -12141,6 +12253,10 @@ const docTemplate = `{
                 "model_id": {
                     "type": "string"
                 },
+                "model_latest_version": {
+                    "description": "newest version of the referenced model, so that a client can offer the update to it\n(SNRGY-5180); filled on reads of the native API when the model exists, not stored",
+                    "type": "integer"
+                },
                 "model_version": {
                     "type": "integer"
                 },
@@ -13333,6 +13449,19 @@ const docTemplate = `{
                 },
                 "xml": {
                     "type": "string"
+                }
+            }
+        },
+        "model.ModelUpdateInput": {
+            "type": "object",
+            "properties": {
+                "update_strategy": {
+                    "description": "what happens to running instances; empty restarts them on the new version",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.UpdateStrategy"
+                        }
+                    ]
                 }
             }
         },

@@ -476,10 +476,25 @@ func changed(value string, original string) bool {
 	return value != "" && !strings.Contains(value, "${") && value != original
 }
 
-// deploymentInput turns a deployment of the old format into the input of the engine
+// deploymentInput turns a deployment of the old format into the input of the engine. The deploy
+// dialog may name the model it deployed with model_id and model_version (none or 0 is the
+// newest): the deployment then keeps the reference to its model, so that it can be updated to a
+// newer version, while the BPMN of the dialog stays its content (SNRGY-5180).
 func (this *Handler) deploymentInput(r *http.Request, old models.Deployment) (model.DeploymentInput, error) {
+	modelId := r.URL.Query().Get("model_id")
+	modelVersion, err := intParam(r, "model_version", 0)
+	if err != nil {
+		return model.DeploymentInput{}, err
+	}
+	if modelVersion > 0 && modelId == "" {
+		return model.DeploymentInput{}, model.BadRequest("model_version needs model_id")
+	}
 	input, _, err := DeploymentInput(r.Context(), this.c, token(r), processes, old, r.URL.Query().Get("source"))
-	return input, err
+	if err != nil {
+		return input, err
+	}
+	input.ModelId, input.ModelVersion = modelId, modelVersion
+	return input, nil
 }
 
 // Converter rewrites models of Camunda (MIG-04).
@@ -626,6 +641,8 @@ func (this *Handler) v3Deployment(r *http.Request, d model.Deployment, options b
 //	@Security	Bearer
 //	@Produce	json
 //	@Param		source	query	string	false	"source, e.g. sepl"
+//	@Param		model_id	query	string	false	"the model the deployment was made from; it keeps the reference, the BPMN of the body stays its content"
+//	@Param		model_version	query	int	false	"version of model_id, default the newest"
 //	@Param		deployment	body	models.Deployment	true	"deployment"
 //	@Success	200	{object}	models.Deployment
 //	@Failure	400,403,404	{string}	string
@@ -659,6 +676,8 @@ func (this *Handler) createDeployment(w http.ResponseWriter, r *http.Request) {
 //	@Security	Bearer
 //	@Produce	json
 //	@Param		id	path	string	true	"deployment id"
+//	@Param		model_id	query	string	false	"the model the deployment was made from; it keeps the reference, the BPMN of the body stays its content"
+//	@Param		model_version	query	int	false	"version of model_id, default the newest"
 //	@Param		deployment	body	models.Deployment	true	"deployment"
 //	@Success	200	{object}	models.Deployment
 //	@Failure	400,403,404	{string}	string

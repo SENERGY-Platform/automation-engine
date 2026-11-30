@@ -424,6 +424,105 @@ func TestSmartServicesDeployAndStartManagedProcesses(t *testing.T) {
 	}
 }
 
+// A process a smart service deployed and started stays healthy when its deployment follows the
+// model with restart: the instance keeps its id and runs on. Stop would end it, which the
+// health check of the smart service reports (SNRGY-5180).
+func TestAManagedProcessStaysHealthyAfterAModelUpdate(t *testing.T) {
+	srv := newServer(t, func(*configuration.Config) {})
+	c := srv.Controller
+	processModel := func(extra string) string {
+		return b.Process(
+			b.Message("m", "go"),
+			b.Start("start"), b.Task("configure", b.InText("target", "1"), b.OutScript("target", "target")), b.Script("extra", "extra", extra), b.CatchMessage("wait", "m"), b.End("end"),
+			b.Flow("start", "configure"), b.Flow("configure", "extra"), b.Flow("extra", "wait"), b.Flow("wait", "end"),
+		)
+	}
+	m, err := c.CreateModel(ctx, alice, "processes", model.ModelInput{Xml: processModel("1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := c.CreateDeployment(ctx, alice, "smart-services", model.DeploymentInput{Xml: b.Process(
+		b.StartWithForm("start", "target="),
+		b.Service("deploy", "process_deployment",
+			b.InText("process_deployment.process_model_id", m.Id),
+			b.InText("process_deployment.configure.parameter.target", "{{.target}}"),
+			b.OutScript("deployment", "process_deployment_id"), b.OutScript("done", "done_event")),
+		`<bpmn:intermediateCatchEvent id="deployed" senergy:messageName="done"><bpmn:messageEventDefinition/></bpmn:intermediateCatchEvent>`,
+		b.Service("run", "process_deployment_start", b.InText("process_deployment_start.process_deployment_id", "{{.deployment}}"), b.OutScript("started", "process_instance_id")),
+		b.End("end"),
+		b.Flow("start", "deploy"), b.Flow("deploy", "deployed"), b.Flow("deployed", "run"), b.Flow("run", "end"),
+	)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := c.StartInstance(ctx, alice, "smart-services", model.StartInstanceInput{DeploymentId: d.Id, Variables: map[string]any{"target": "42"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the smart service", func() bool {
+		current, _ := c.GetInstance(ctx, alice, "smart-services", inst.Id)
+		return current.State != model.StateRunning
+	})
+	vars, _ := c.GetVariables(ctx, alice, "smart-services", inst.Id)
+	values := map[string]any{}
+	for _, v := range vars {
+		values[v.Name] = v.Value
+	}
+	deploymentId, _ := values["deployment"].(string)
+	started, _ := values["started"].(string)
+	healthy := func() model.Instance {
+		t.Helper()
+		for _, recheck := range []time.Duration{time.Hour, 0} {
+			if err := srv.Modules.CheckModules(ctx, 0, recheck); err != nil {
+				t.Fatal(err)
+			}
+		}
+		current, _ := c.GetInstance(ctx, alice, "smart-services", inst.Id)
+		return current
+	}
+	if current := healthy(); current.Status != model.StatusReady {
+		t.Fatalf("the smart service is healthy before the update: %+v", current)
+	}
+
+	if _, err = c.UpdateModel(ctx, alice, "processes", m.Id, model.ModelInput{Xml: processModel("2")}); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := c.UpdateDeploymentModel(ctx, alice, "processes", deploymentId, model.ModelUpdateInput{})
+	if err != nil || updated.Version != 2 || updated.ModelVersion != 2 || updated.ManagedBy != inst.Id {
+		t.Fatalf("update of the managed deployment: %+v %v", updated, err)
+	}
+	process, err := c.GetInstance(ctx, alice, "processes", started)
+	if err != nil || process.State != model.StateRunning || process.Run != 2 || process.DeploymentVersion != 2 {
+		t.Fatalf("the started process runs on the new version under its id: %+v %v", process, err)
+	}
+	waitFor(t, "the new run at the wait", func() bool {
+		vars, _ := c.GetVariables(ctx, alice, "processes", started)
+		for _, v := range vars {
+			if v.Name == "extra" && fmt.Sprint(v.Value) == "2" {
+				return true
+			}
+		}
+		return false
+	})
+	processVars, _ := c.GetVariables(ctx, alice, "processes", started)
+	if !slices.ContainsFunc(processVars, func(v model.Variable) bool { return v.Name == "target" && v.Value == "42" }) {
+		t.Fatalf("the parameter of the module is kept: %+v", processVars)
+	}
+	if current := healthy(); current.Status != model.StatusReady {
+		t.Fatalf("the smart service stays healthy after the update with restart: %+v", current)
+	}
+
+	if _, err = c.UpdateModel(ctx, alice, "processes", m.Id, model.ModelInput{Xml: processModel("3")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.UpdateDeploymentModel(ctx, alice, "processes", deploymentId, model.ModelUpdateInput{UpdateStrategy: model.UpdateStop}); err != nil {
+		t.Fatal(err)
+	}
+	if current := healthy(); current.Status != model.StatusError {
+		t.Fatalf("a stopped process is reported by the smart service: %+v", current)
+	}
+}
+
 func TestProcessModulesStayInTheReferencedNamespaces(t *testing.T) {
 	srv := newServer(t, func(*configuration.Config) {})
 	c := srv.Controller

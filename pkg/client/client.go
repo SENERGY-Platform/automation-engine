@@ -227,6 +227,11 @@ func (this *ClientImpl) PutDeployment(ctx context.Context, token string, namespa
 	return result, err
 }
 
+func (this *ClientImpl) UpdateDeploymentModel(ctx context.Context, token string, namespace string, id string, input model.ModelUpdateInput) (result model.Deployment, err error) {
+	err = this.do(ctx, token, http.MethodPost, path("namespaces", namespace, "deployments", id, "model-update"), nil, input, &result)
+	return result, err
+}
+
 func (this *ClientImpl) GetDeployment(ctx context.Context, token string, namespace string, id string) (result model.Deployment, err error) {
 	err = this.do(ctx, token, http.MethodGet, path("namespaces", namespace, "deployments", id), nil, nil, &result)
 	return result, err

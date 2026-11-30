@@ -1100,6 +1100,11 @@ definitions:
         type: boolean
       model_id:
         type: string
+      model_latest_version:
+        description: |-
+          newest version of the referenced model, so that a client can offer the update to it
+          (SNRGY-5180); filled on reads of the native API when the model exists, not stored
+        type: integer
       model_version:
         type: integer
       name:
@@ -1935,6 +1940,14 @@ definitions:
         type: string
       xml:
         type: string
+    type: object
+  model.ModelUpdateInput:
+    properties:
+      update_strategy:
+        allOf:
+        - $ref: '#/definitions/model.UpdateStrategy'
+        description: what happens to running instances; empty restarts them on the
+          new version
     type: object
   model.ModelVersion:
     properties:
@@ -3443,6 +3456,15 @@ paths:
         in: query
         name: source
         type: string
+      - description: the model the deployment was made from; it keeps the reference,
+          the BPMN of the body stays its content
+        in: query
+        name: model_id
+        type: string
+      - description: version of model_id, default the newest
+        in: query
+        name: model_version
+        type: integer
       - description: deployment
         in: body
         name: deployment
@@ -3550,6 +3572,15 @@ paths:
         name: id
         required: true
         type: string
+      - description: the model the deployment was made from; it keeps the reference,
+          the BPMN of the body stays its content
+        in: query
+        name: model_id
+        type: string
+      - description: version of model_id, default the newest
+        in: query
+        name: model_version
+        type: integer
       - description: deployment
         in: body
         name: deployment
@@ -4592,6 +4623,15 @@ paths:
         in: query
         name: source
         type: string
+      - description: the model the deployment was made from; it keeps the reference,
+          the BPMN of the body stays its content
+        in: query
+        name: model_id
+        type: string
+      - description: version of model_id, default the newest
+        in: query
+        name: model_version
+        type: integer
       - description: deployment
         in: body
         name: deployment
@@ -7805,6 +7845,64 @@ paths:
       security:
       - Bearer: []
       summary: count the instances of all users on a version of a deployment
+      tags:
+      - deployments
+  /namespaces/{ns}/deployments/{id}/model-update:
+    post:
+      consumes:
+      - application/json
+      description: Creates a new version from the newest version of the model the
+        deployment refers to (model_id). It keeps name, description, source, retention,
+        incident handling, and the selections and parameters of the elements the model
+        still has; those of removed elements are dropped. A timer the model leaves
+        empty keeps the time the deployment has for it, e.g. from the deploy dialog;
+        a time of the model wins. update_strategy decides about running instances,
+        default restart. A deployment on the newest version already is returned unchanged.
+        400 if the deployment refers to no model or its model was deleted, or if the
+        new version does not validate, e.g. a new device task without selection (issues
+        name the elements).
+      parameters:
+      - description: namespace
+        in: path
+        name: ns
+        required: true
+        type: string
+      - description: deployment id
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: update strategy
+        in: body
+        name: body
+        schema:
+          $ref: '#/definitions/model.ModelUpdateInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/model.Deployment'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/model.Error'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/model.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/model.Error'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/model.Error'
+      security:
+      - Bearer: []
+      summary: update a deployment to the newest version of its model
       tags:
       - deployments
   /namespaces/{ns}/deployments/{id}/parameters:

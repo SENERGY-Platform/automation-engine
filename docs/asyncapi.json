@@ -1870,6 +1870,9 @@
                     "model_id": {
                         "type": "string"
                     },
+                    "model_latest_version": {
+                        "type": "integer"
+                    },
                     "model_version": {
                         "type": "integer"
                     },

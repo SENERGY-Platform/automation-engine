@@ -17,7 +17,8 @@
 package deprecated
 
 import (
-	"github.com/beevik/etree"
+	"github.com/SENERGY-Platform/automation-engine/pkg/bpmn"
+	"github.com/SENERGY-Platform/automation-engine/pkg/timer"
 )
 
 // emptyTimerPlaceholder stands in for a timer the old deploy dialog fills in, so that the
@@ -29,31 +30,7 @@ const emptyTimerPlaceholder = "PT1H"
 // of the timers it found empty are returned. process-deployment offered such a timer as a
 // duration to fill in and wrote the value of the dialog into the model on deploy.
 func fillEmptyTimers(xml string, values map[string]string, fallback string) (string, []string, error) {
-	doc := etree.NewDocument()
-	if err := doc.ReadFromString(xml); err != nil {
-		return xml, nil, err
-	}
-	var empty []string
-	for _, definition := range doc.FindElements("//timerEventDefinition") {
-		if len(definition.ChildElements()) > 0 || definition.Parent() == nil {
-			continue
-		}
-		id := definition.Parent().SelectAttrValue("id", "")
-		empty = append(empty, id)
-		value := values[id]
-		if value == "" {
-			value = fallback
-		}
-		if value == "" {
-			continue
-		}
-		duration := definition.CreateElement("timeDuration")
-		duration.Space = definition.Space
-		duration.SetText(value)
-	}
-	if len(empty) == 0 {
-		return xml, nil, nil
-	}
-	result, err := doc.WriteToString()
-	return result, empty, err
+	return bpmn.FillEmptyTimers(xml, func(elementId string) (timer.Kind, string) {
+		return timer.KindDuration, firstNonEmpty(values[elementId], fallback)
+	})
 }

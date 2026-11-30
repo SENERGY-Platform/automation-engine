@@ -145,6 +145,7 @@ func (h *handlers) routes() []route {
 		{"POST /namespaces/{ns}/deployments", h.createDeployment},
 		{"GET /namespaces/{ns}/deployments/{id}", h.getDeployment},
 		{"PUT /namespaces/{ns}/deployments/{id}", h.putDeployment},
+		{"POST /namespaces/{ns}/deployments/{id}/model-update", h.updateDeploymentModel},
 		{"PUT /namespaces/{ns}/deployments/{id}/disabled", h.setDeploymentDisabled},
 		{"GET /namespaces/{ns}/deployments/{id}/instance-count", h.deploymentInstanceCount},
 		{"GET /namespaces/{ns}/resource-usage/{kind}/{id}", h.resourceUsage},

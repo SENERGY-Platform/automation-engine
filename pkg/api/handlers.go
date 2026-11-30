@@ -385,6 +385,29 @@ func (h *handlers) putDeployment(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, result, err)
 }
 
+// updateDeploymentModel godoc
+//
+//	@Summary		update a deployment to the newest version of its model
+//	@Description	Creates a new version from the newest version of the model the deployment refers to (model_id). It keeps name, description, source, retention, incident handling, and the selections and parameters of the elements the model still has; those of removed elements are dropped. A timer the model leaves empty keeps the time the deployment has for it, e.g. from the deploy dialog; a time of the model wins. update_strategy decides about running instances, default restart. A deployment on the newest version already is returned unchanged. 400 if the deployment refers to no model or its model was deleted, or if the new version does not validate, e.g. a new device task without selection (issues name the elements).
+//	@Tags			deployments
+//	@Security		Bearer
+//	@Accept			json
+//	@Produce		json
+//	@Param			ns		path		string					true	"namespace"
+//	@Param			id		path		string					true	"deployment id"
+//	@Param			body	body		model.ModelUpdateInput	false	"update strategy"
+//	@Success		200		{object}	model.Deployment
+//	@Failure		400,403,404,409	{object}	model.Error
+//	@Router			/namespaces/{ns}/deployments/{id}/model-update [post]
+func (h *handlers) updateDeploymentModel(w http.ResponseWriter, r *http.Request) {
+	input, ok := decode[model.ModelUpdateInput](w, r)
+	if !ok {
+		return
+	}
+	result, err := h.c.UpdateDeploymentModel(r.Context(), token(r), r.PathValue("ns"), r.PathValue("id"), input)
+	respond(w, http.StatusOK, result, err)
+}
+
 // deleteDeployment godoc
 //
 //	@Summary	delete a deployment with all versions, instances, history and incidents

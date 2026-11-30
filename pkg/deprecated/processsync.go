@@ -686,6 +686,8 @@ func (this *Handler) fogPrepareModel(w http.ResponseWriter, r *http.Request) {
 //	@Produce	json
 //	@Param		networkId	path	string	true	"network id"
 //	@Param		source	query	string	false	"source"
+//	@Param		model_id	query	string	false	"the model the deployment was made from; it keeps the reference, the BPMN of the body stays its content"
+//	@Param		model_version	query	int	false	"version of model_id, default the newest"
 //	@Param		deployment	body	models.Deployment	true	"deployment"
 //	@Success	200	{object}	models.Deployment
 //	@Failure	400,403,404	{string}	string

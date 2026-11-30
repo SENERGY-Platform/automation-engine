@@ -217,6 +217,8 @@ A model or a deployment of BPMN sent without `bpmndi:BPMNDiagram` is stored with
 
 AsyncAPI 3.0.0 in `docs/asyncapi.json`: the Kafka topics and MQTT topics the engine reads and writes (device commands, device and import data, platform signals, gateway, synchronisation). Also generated with `go generate ./...`, by `docs/asyncapi-gen`; the payload schemas come from the Go types of the messages, the topic names from the defaults of the configuration. Unlike other platform services, there is no conversion from 2.4.0 by hand, and CI checks the file as it does the OpenAPI.
 
+A deployment made from a model names the newest version of the model as `model_latest_version` on reads; `POST /namespaces/{ns}/deployments/{id}/model-update` creates a new version of the deployment from it with the selections, parameters and settings the deployment has, running instances restarted on it unless `update_strategy` says otherwise (SNRGY-5180). The deploy routes of the format version 3 (`/deprecated/deployment/v3/deployments`, `/deprecated/fog-deployment/deployments/{networkId}`) take the model the dialog deployed as query parameters `model_id` and `model_version`; the deployment keeps the reference while the BPMN of the dialog stays its content.
+
 Go client in `pkg/client`: `client.New(url)` for a running server, `client.NewTestClient(ctx)` for tests without network and containers; both implement the same interface.
 
 ## Models from Camunda
