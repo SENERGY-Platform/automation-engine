@@ -590,6 +590,8 @@
  * @property { string } key
  * @property { string } value
  * @property { string } origin
+ * @property { string|null } valid_from
+ * @property { string|null } valid_until
  */
 
 /**

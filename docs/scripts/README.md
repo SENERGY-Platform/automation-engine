@@ -148,6 +148,8 @@ Applies to the inputs `prescript*` and `postscript*` of the task types `info`, `
 - `key: string`
 - `value: string`
 - `origin: string`
+- `valid_from: string | null`
+- `valid_until: string | null`
 
 #### `Characteristic`
 

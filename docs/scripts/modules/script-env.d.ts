@@ -45,6 +45,8 @@ interface Attribute {
     key: string;
     value: string;
     origin: string;
+    valid_from: string | null;
+    valid_until: string | null;
 }
 
 interface Characteristic {
