@@ -2674,6 +2674,20 @@
                     "origin": {
                         "type": "string"
                     },
+                    "valid_from": {
+                        "format": "date-time",
+                        "type": [
+                            "null",
+                            "string"
+                        ]
+                    },
+                    "valid_until": {
+                        "format": "date-time",
+                        "type": [
+                            "null",
+                            "string"
+                        ]
+                    },
                     "value": {
                         "type": "string"
                     }
