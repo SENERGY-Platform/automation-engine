@@ -620,7 +620,7 @@ func (this *Engine) housekeeping(ctx context.Context, now time.Time) error {
 		// retention removed them (DEP-04)
 		return this.RemoveUnusedVersions(tx, "")
 	})
-	return errors.Join(err, this.enforceRetention(ctx, now), this.enforceBudget(ctx, now), this.trimModelVersions(ctx), this.store.Vacuum(ctx, 256))
+	return errors.Join(err, this.enforceRetention(ctx, now), this.enforceBudget(ctx, now), this.trimModelVersions(ctx), this.fillMissingSvgs(ctx), this.store.Vacuum(ctx, 256))
 }
 
 // BudgetWarning is the title of the warning about a nearly full storage budget.

@@ -165,6 +165,8 @@ type Engine struct {
 	// cursors of the retention passes, which proceed in small steps
 	retentionCursor string
 	modelCursor     string
+	// drawing the SVGs of versions stored without one, once per start
+	svgs svgBackfill
 
 	// replaced in tests, also while the engine runs; see now
 	clock atomic.Pointer[func() time.Time]

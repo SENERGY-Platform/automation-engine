@@ -22,6 +22,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/SENERGY-Platform/automation-engine/pkg/bpmn"
@@ -113,6 +114,7 @@ func (this *Controller) source(ctx context.Context, tx *store.Tx, user jwt.Token
 	default:
 		return result, model.BadRequest("model_id or xml is required")
 	}
+	result.svg = withSvg(result.xml, result.svg)
 	return result, nil
 }
 
@@ -177,14 +179,15 @@ func sameAsJson[T any](a, b map[string]T) bool {
 
 // unchanged reports whether an update would change nothing, so that repeating it is harmless.
 // Every field of the input is considered:
-//   - counted: name, description, model id and version, xml and svg (as resolved), incident
+//   - counted: name, description, model id and version, xml, svg if given (one the engine drew
+//     for a deployment without one is no change of its own), incident
 //     handling (nil is the namespace default), retention, selections, parameters, and source if
 //     given (an empty source keeps the stored one);
 //   - not counted: update_strategy (how a change is applied, not a change), owner and network
 //     id (an update must not change them and is refused if it tries), managed_by (set by the
 //     engine at creation only).
 func unchanged(d model.Deployment, current model.DeploymentVersion, resolved resolvedDeployment, input model.DeploymentInput, handling model.IncidentHandling) bool {
-	return current.Xml == resolved.xml && current.Svg == resolved.svg && d.Name == resolved.name && d.Description == input.Description &&
+	return current.Xml == resolved.xml && (strings.TrimSpace(input.Svg) == "" || current.Svg == resolved.svg) && d.Name == resolved.name && d.Description == input.Description &&
 		d.ModelId == resolved.modelId && d.ModelVersion == resolved.modelVersion && current.IncidentHandling == handling &&
 		d.RetentionDays == input.RetentionDays && (input.Source == "" || input.Source == d.Source) &&
 		sameSelections(current.Selections, input.Selections) && sameParameters(current.Parameters, input.Parameters)

@@ -145,6 +145,7 @@ func (this *Controller) importDeployment(tx *store.Tx, networkId string, owner s
 	}
 	for _, v := range versions {
 		v.DeploymentId = d.Id
+		v.Svg = withSvg(v.Xml, v.Svg)
 		if err = tx.InsertDeploymentVersion(v); err != nil {
 			return report, err
 		}
@@ -242,7 +243,7 @@ func importModels(tx *store.Tx, owner string, created []model.ExportedDeployment
 		}
 		for _, n := range add {
 			v := s.versions[n]
-			if err = tx.InsertModelVersion(model.ModelVersion{ModelId: id, Version: n, Xml: v.Xml, Svg: v.Svg, CreatedAt: v.CreatedAt}); err != nil {
+			if err = tx.InsertModelVersion(model.ModelVersion{ModelId: id, Version: n, Xml: v.Xml, Svg: withSvg(v.Xml, v.Svg), CreatedAt: v.CreatedAt}); err != nil {
 				return nil, err
 			}
 		}

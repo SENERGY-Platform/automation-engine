@@ -443,6 +443,61 @@ func TestModelsWithoutDiagramGetOne(t *testing.T) {
 	})
 }
 
+// A model or deployment stored without SVG gets one drawn from its diagram, so that lists show a
+// picture; an SVG the client sends is stored as sent.
+func TestModelsWithoutSvgGetOne(t *testing.T) {
+	generated := func(svg string) bool {
+		return bpmn.GeneratedSvgVersion(svg) == bpmn.SvgGeneratorVersion && strings.Contains(svg, `data-element-id="wait"`)
+	}
+	each(t, func(t *testing.T, c client.Client) {
+		m, err := c.CreateModel(ctx, alice, ns, model.ModelInput{Xml: waitingModel()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := c.GetModelVersion(ctx, alice, ns, m.Id, 1)
+		if err != nil || !generated(v.Svg) {
+			t.Fatalf("a model without svg gets one: %v %.300v", err, v.Svg)
+		}
+		if _, err = c.UpdateModel(ctx, alice, ns, m.Id, model.ModelInput{Xml: waitingModel(), Svg: "<svg>designer</svg>"}); err != nil {
+			t.Fatal(err)
+		}
+		if v, err = c.GetModelVersion(ctx, alice, ns, m.Id, 2); err != nil || v.Svg != "<svg>designer</svg>" {
+			t.Fatalf("a sent svg stays: %v %.300v", err, v.Svg)
+		}
+		if _, err = c.UpdateModel(ctx, alice, ns, m.Id, model.ModelInput{Xml: waitingModel()}); err != nil {
+			t.Fatal(err)
+		}
+		if v, err = c.GetModelVersion(ctx, alice, ns, m.Id, 3); err != nil || !generated(v.Svg) {
+			t.Fatalf("an update without svg gets one: %v %.300v", err, v.Svg)
+		}
+
+		raw, err := c.PutDeployment(ctx, alice, ns, "raw", model.DeploymentInput{Xml: waitingModel()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dv, err := c.GetDeploymentVersion(ctx, alice, ns, raw.Id, 1)
+		if err != nil || !generated(dv.Svg) {
+			t.Fatalf("a deployment of raw BPMN gets an svg: %v %.300v", err, dv.Svg)
+		}
+		if same, err := c.PutDeployment(ctx, alice, ns, "raw", model.DeploymentInput{Xml: waitingModel()}); err != nil || same.Version != 1 {
+			t.Fatalf("repeating the deployment without svg changes nothing: %+v %v", same, err)
+		}
+		withSvg, err := c.PutDeployment(ctx, alice, ns, "raw", model.DeploymentInput{Xml: waitingModel(), Svg: "<svg>designer</svg>", UpdateStrategy: model.UpdateStop})
+		if err != nil || withSvg.Version != 2 {
+			t.Fatalf("a sent svg that differs is a change: %+v %v", withSvg, err)
+		}
+
+		fromModel, err := c.CreateDeployment(ctx, alice, ns, model.DeploymentInput{ModelId: m.Id, ModelVersion: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		modelVersion, _ := c.GetModelVersion(ctx, alice, ns, m.Id, 1)
+		if dv, err = c.GetDeploymentVersion(ctx, alice, ns, fromModel.Id, 1); err != nil || dv.Svg != modelVersion.Svg {
+			t.Fatalf("a deployment of a model takes its svg: %v", err)
+		}
+	})
+}
+
 // The usable flags of a release list come in one call: per id whether the caller may execute the
 // deployment and every start parameter offers an option (SMS-08).
 func TestDeploymentsUsable(t *testing.T) {

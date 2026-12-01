@@ -99,6 +99,18 @@ func withDiagram(xml string) string {
 	return xml
 }
 
+// withSvg returns the SVG a client sent, or one drawn from the diagram of the model when it sent
+// none, so that lists and exports show a picture of every model
+func withSvg(xml string, svg string) string {
+	if strings.TrimSpace(svg) != "" {
+		return svg
+	}
+	if result, ok := bpmn.RenderSvg(xml); ok {
+		return result
+	}
+	return svg
+}
+
 func (this *Controller) CreateModel(ctx context.Context, token string, namespace string, input model.ModelInput) (result model.Model, err error) {
 	user, ns, err := this.begin(token, namespace)
 	if err != nil {
@@ -142,6 +154,7 @@ func (this *Controller) createModel(ctx context.Context, user jwt.Token, ns mode
 		return result, err
 	}
 	input.Xml = withDiagram(input.Xml)
+	input.Svg = withSvg(input.Xml, input.Svg)
 	processName, issues, err := this.modelIssues(ns, input.Xml)
 	if err != nil {
 		return result, err
@@ -173,6 +186,7 @@ func (this *Controller) UpdateModel(ctx context.Context, token string, namespace
 		return result, err
 	}
 	input.Xml = withDiagram(input.Xml)
+	input.Svg = withSvg(input.Xml, input.Svg)
 	processName, issues, err := this.modelIssues(ns, input.Xml)
 	if err != nil {
 		return result, err
