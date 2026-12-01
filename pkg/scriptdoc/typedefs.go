@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -117,7 +118,13 @@ func typeDefOf(t reflect.Type, done map[string]bool) (result []TypeDef) {
 	return append([]TypeDef{def}, sub...)
 }
 
+// timeType reaches scripts as its json form, an RFC 3339 string, not as a struct
+var timeType = reflect.TypeOf(time.Time{})
+
 func structOf(t reflect.Type) reflect.Type {
+	if t == timeType {
+		return nil
+	}
 	switch t.Kind() {
 	case reflect.Struct:
 		return t
@@ -128,6 +135,9 @@ func structOf(t reflect.Type) reflect.Type {
 }
 
 func typeName(t reflect.Type) string {
+	if t == timeType {
+		return "string"
+	}
 	if t.Kind() == reflect.Struct && t.Name() != "" {
 		return jsDocName(t.Name())
 	}

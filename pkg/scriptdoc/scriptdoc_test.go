@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/SENERGY-Platform/automation-engine/pkg/modules/compat"
 	"github.com/SENERGY-Platform/automation-engine/pkg/script"
@@ -54,6 +55,19 @@ func TestGeneratedFilesAreCurrent(t *testing.T) {
 func TestTypeDefUsesJsonTagNames(t *testing.T) {
 	defs := TypeDefOf(models.Aspect{})
 	expected := []TypeDefField{{Name: "id", Type: "string"}, {Name: "name", Type: "string"}, {Name: "aspect_class_id", Type: "string"}, {Name: "sub_aspects", Type: "Aspect[]"}}
+	if len(defs) != 1 || !reflect.DeepEqual(defs[0].Fields, expected) {
+		t.Errorf("%#v", defs)
+	}
+}
+
+type timeFixture struct {
+	At    time.Time  `json:"at"`
+	Until *time.Time `json:"until"`
+}
+
+func TestATimeIsAStringForScripts(t *testing.T) {
+	defs := TypeDefOf(timeFixture{})
+	expected := []TypeDefField{{Name: "at", Type: "string"}, {Name: "until", Type: "string|null"}}
 	if len(defs) != 1 || !reflect.DeepEqual(defs[0].Fields, expected) {
 		t.Errorf("%#v", defs)
 	}
