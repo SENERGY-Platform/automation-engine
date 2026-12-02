@@ -194,6 +194,7 @@ jobs:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ github.token }}
           allowed_bots: dependabot[bot]
+          show_full_output: true
           prompt: |
             You review a Dependabot update of Go modules for this repository. If you answer "safe" and
             the tests pass, it is merged and can be rolled out to production without a human looking at it.
@@ -275,6 +276,7 @@ jobs:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ github.token }}
           allowed_bots: dependabot[bot]
+          show_full_output: true
           prompt: |
             You review a Dependabot update of GitHub Actions in this repository's workflows. If you answer
             "safe" and the tests pass, it is merged without a human looking at it. The tests cover only
