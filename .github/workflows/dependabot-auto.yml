@@ -16,7 +16,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  MIN_AGE_DAYS: 3
+  # TEST RUN: no waiting and no merge, reverted right after the test.
+  MIN_AGE_DAYS: 0
+  DRY_RUN: 'true'
   # Whether dependabot-rollout.yml rolls merged Go updates out to the senergy cluster.
   AUTO_ROLLOUT: 'true'
 
@@ -361,6 +363,12 @@ jobs:
               echo "$summary"
             fi
           } > comment.md
+          if [ "$DRY_RUN" = true ]; then
+            printf '\nTest run of the automation: would merge: %s. Nothing merged.\n' \
+              "$([ "$TESTS" = success ] && [ -z "$GUARD" ] && [ "$verdict" = safe ] && echo yes || echo no)" >> comment.md
+            gh pr comment "$PR" --body-file comment.md
+            exit 0
+          fi
           if [ "$TESTS" = success ] && [ -z "$GUARD" ] && [ "$verdict" = safe ]; then
             echo >> comment.md
             if [ "$KIND" = go ] && [ "$AUTO_ROLLOUT" = true ]; then
