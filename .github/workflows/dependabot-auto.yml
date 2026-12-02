@@ -16,9 +16,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # TEST RUN: no waiting and no merge, reverted right after the test.
-  MIN_AGE_DAYS: 0
-  DRY_RUN: 'true'
+  MIN_AGE_DAYS: 3
   # Whether dependabot-rollout.yml rolls merged Go updates out to the senergy cluster.
   AUTO_ROLLOUT: 'true'
 
@@ -194,7 +192,6 @@ jobs:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ github.token }}
           allowed_bots: dependabot[bot]
-          show_full_output: true
           prompt: |
             You review a Dependabot update of Go modules for this repository. If you answer "safe" and
             the tests pass, it is merged and can be rolled out to production without a human looking at it.
@@ -276,7 +273,6 @@ jobs:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ github.token }}
           allowed_bots: dependabot[bot]
-          show_full_output: true
           prompt: |
             You review a Dependabot update of GitHub Actions in this repository's workflows. If you answer
             "safe" and the tests pass, it is merged without a human looking at it. The tests cover only
@@ -365,12 +361,6 @@ jobs:
               echo "$summary"
             fi
           } > comment.md
-          if [ "$DRY_RUN" = true ]; then
-            printf '\nTest run of the automation: would merge: %s. Nothing merged.\n' \
-              "$([ "$TESTS" = success ] && [ -z "$GUARD" ] && [ "$verdict" = safe ] && echo yes || echo no)" >> comment.md
-            gh pr comment "$PR" --body-file comment.md
-            exit 0
-          fi
           if [ "$TESTS" = success ] && [ -z "$GUARD" ] && [ "$verdict" = safe ]; then
             echo >> comment.md
             if [ "$KIND" = go ] && [ "$AUTO_ROLLOUT" = true ]; then
