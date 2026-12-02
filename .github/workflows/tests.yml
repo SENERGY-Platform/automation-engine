@@ -10,6 +10,7 @@ on:
       - main
       - dev
 
+  workflow_call:
 jobs:
   gates:
     name: Gates
