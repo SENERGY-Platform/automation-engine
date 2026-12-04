@@ -21,6 +21,10 @@ import (
 	"time"
 )
 
+// CorrectionsTrigger is the value of senergy:corrections that lets a correction of a value
+// trigger an event; any other value but empty is invalid.
+const CorrectionsTrigger = "trigger"
+
 // EventDescription tells event workers which device or import data concerns which device
 // event and how to evaluate it (DEP-07, EVT-03, EVT-04). It is derived at deploy time from the
 // device event and its selection; a device group is expanded to device × matching service.
@@ -46,6 +50,9 @@ type EventDescription struct {
 	ConnectionDeviceId string `json:"connection_device_id,omitempty"`
 	// on a gateway the id of that device at the device-manager, which the gateway source reports by
 	LocalDeviceId string `json:"local_device_id,omitempty"`
+	// how a correction of a value already sent is handled (senergy:corrections): empty ignores it,
+	// CorrectionsTrigger evaluates it like a value, with the local variable correction
+	Corrections string `json:"corrections,omitempty"`
 	// the Kafka topic with the data
 	Topic string `json:"topic"`
 	// condition: true, "true" or a number >= 1 triggers the event

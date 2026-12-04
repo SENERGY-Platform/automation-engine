@@ -1335,8 +1335,23 @@
                 },
                 "type": "object"
             },
+            "EventsCorrection": {
+                "properties": {
+                    "previous": {
+                        "additionalProperties": {},
+                        "type": "object"
+                    },
+                    "source": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "EventsDeviceMessage": {
                 "properties": {
+                    "correction": {
+                        "$ref": "#/components/schemas/EventsCorrection"
+                    },
                     "device_id": {
                         "type": "string"
                     },
@@ -1362,6 +1377,10 @@
                             "object",
                             "null"
                         ]
+                    },
+                    "correction": {
+                        "$ref": "#/components/schemas/EventsCorrection",
+                        "description": "marks the message as the correction of an output sent before"
                     },
                     "operator_id": {
                         "description": "id of the operator in the pipeline",
@@ -2021,6 +2040,9 @@
                         "type": "string"
                     },
                     "connection_device_id": {
+                        "type": "string"
+                    },
+                    "corrections": {
                         "type": "string"
                     },
                     "deployment_id": {

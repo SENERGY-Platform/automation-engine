@@ -297,6 +297,15 @@ type DeviceMessage struct {
 	DeviceId  string         `json:"device_id"`
 	ServiceId string         `json:"service_id"`
 	Value     map[string]any `json:"value"`
+	// set when the message replaces the value of the record time; a nil value then deletes it
+	Correction *Correction `json:"correction,omitempty"`
+}
+
+// Correction marks a message as the correction of a value sent before, at the same record time.
+// Previous is the value replaced, if the sender knows it; Source names who corrected.
+type Correction struct {
+	Previous map[string]any `json:"previous,omitempty"`
+	Source   string         `json:"source,omitempty"`
 }
 
 // OperatorMessage is a message of an analytics operator on its output topic: the outputs of the
@@ -305,6 +314,8 @@ type OperatorMessage struct {
 	PipelineId string         `json:"pipeline_id" description:"id of the pipeline in analytics-pipeline"`
 	OperatorId string         `json:"operator_id" description:"id of the operator in the pipeline"`
 	Analytics  map[string]any `json:"analytics" description:"outputs of the operator; the local variable event of the correlation"`
+	// set when the message replaces the output of the record time; nil analytics then delete it
+	Correction *Correction `json:"correction,omitempty" description:"marks the message as the correction of an output sent before"`
 }
 
 // ConnectionMessage is a message of platform-connector on the device_log topic: the connection
@@ -330,6 +341,8 @@ func (this *Worker) Handle(ctx context.Context, m Message) error {
 	this.mux.RUnlock()
 	var key string
 	var payload map[string]any
+	var correction *Correction
+	var deletion bool
 	if isConnection {
 		var c ConnectionMessage
 		if err := json.Unmarshal(m.Value, &c); err != nil || c.Id == "" || c.Connected == nil {
@@ -350,6 +363,7 @@ func (this *Worker) Handle(ctx context.Context, m Message) error {
 		}
 		key = analyticsKey(o.PipelineId, o.OperatorId)
 		payload = o.Analytics
+		correction, deletion = o.Correction, o.Correction != nil && o.Analytics == nil
 		if payload == nil {
 			payload = map[string]any{}
 		}
@@ -362,6 +376,7 @@ func (this *Worker) Handle(ctx context.Context, m Message) error {
 		}
 		key = serviceKey(e.DeviceId, e.ServiceId)
 		payload = e.Value
+		correction, deletion = e.Correction, e.Correction != nil && e.Value == nil
 	}
 	this.mux.RLock()
 	descriptions := make([]model.EventDescription, 0, len(this.index[key]))
@@ -372,6 +387,9 @@ func (this *Worker) Handle(ctx context.Context, m Message) error {
 	// partition and offset alone are not unique across topics (EVT-05)
 	messageId := fmt.Sprintf("%s:%d:%d", m.Topic, m.Partition, m.Offset)
 	ageSeconds := float64(int64(max(age, 0).Seconds()))
+	if correction != nil {
+		this.logger.InfoContext(ctx, "event correction received", "key", key, "time", m.Time, "source", correction.Source, "deletion", deletion)
+	}
 	// qos 1 descriptions per deployment
 	var groups [][]pending
 	group := map[string]int{}
@@ -387,10 +405,19 @@ func (this *Worker) Handle(ctx context.Context, m Message) error {
 		if d.Suspended != "" {
 			continue
 		}
+		// a correction replaces a value that may have triggered already: it triggers only where
+		// the description allows it, and the deletion of a value never does
+		if correction != nil && (deletion || d.Corrections != model.CorrectionsTrigger) {
+			continue
+		}
 		// its own copy: the value goes to the condition script as a live object that the script may
 		// change, and descriptions are evaluated at the same time, those of qos 0 and those of qos 1
 		// of different deployments
 		payload := copyPayload(payload)
+		var own *Correction
+		if correction != nil {
+			own = &Correction{Previous: copyPayload(correction.Previous), Source: correction.Source}
+		}
 		if this.config.Local && d.ConnectionDeviceId == "" {
 			decoded, err := decodeFor(d, m.Value)
 			if err != nil {
@@ -406,13 +433,13 @@ func (this *Worker) Handle(ctx context.Context, m Message) error {
 				group[d.DeploymentId] = i
 				groups = append(groups, nil)
 			}
-			groups[i] = append(groups[i], pending{d, payload})
+			groups[i] = append(groups[i], pending{d, payload, own})
 			continue
 		}
 		this.async <- struct{}{}
 		go func() {
 			defer func() { <-this.async }()
-			if err := this.process(ctx, d, payload, messageId, ageSeconds); err != nil {
+			if err := this.process(ctx, d, payload, own, messageId, ageSeconds); err != nil {
 				this.logger.WarnContext(ctx, "event correlation failed", "event", d.MessageName, "error", err)
 			}
 		}()
@@ -422,8 +449,9 @@ func (this *Worker) Handle(ctx context.Context, m Message) error {
 
 // pending is a qos 1 description with the payload it evaluates
 type pending struct {
-	d       model.EventDescription
-	payload map[string]any
+	d          model.EventDescription
+	payload    map[string]any
+	correction *Correction
 }
 
 // processGroups handles the qos 1 descriptions of a message, the deployments in parallel on at
@@ -436,7 +464,7 @@ func (this *Worker) processGroups(ctx context.Context, groups [][]pending, messa
 	errs := make([]error, len(groups))
 	run := func(i int) {
 		for _, p := range groups[i] {
-			errs[i] = errors.Join(errs[i], this.process(ctx, p.d, p.payload, messageId, ageSeconds))
+			errs[i] = errors.Join(errs[i], this.process(ctx, p.d, p.payload, p.correction, messageId, ageSeconds))
 		}
 	}
 	if this.config.CorrelationWorkers <= 1 || len(groups) <= 1 {
@@ -463,7 +491,7 @@ func (this *Worker) processGroups(ctx context.Context, groups [][]pending, messa
 }
 
 // process returns only errors worth reading the message again for
-func (this *Worker) process(ctx context.Context, d model.EventDescription, payload map[string]any, messageId string, ageSeconds float64) (err error) {
+func (this *Worker) process(ctx context.Context, d model.EventDescription, payload map[string]any, correction *Correction, messageId string, ageSeconds float64) (err error) {
 	ctx, span := tracing.Start(ctx, "event "+d.MessageName, tracing.Instance{Namespace: d.Namespace, DeploymentId: d.DeploymentId, Owner: d.Owner},
 		attribute.String("element_id", d.ElementId), attribute.String("message_id", messageId))
 	defer func() { tracing.End(span, err) }()
@@ -479,6 +507,14 @@ func (this *Worker) process(ctx context.Context, d model.EventDescription, paylo
 		return nil
 	}
 	locals := map[string]any{"event": evaluation.Value, "age": ageSeconds, "msg_id": messageId}
+	if correction != nil {
+		// previous is null where the sender did not know the replaced value
+		var previous any
+		if correction.Previous != nil {
+			previous = correction.Previous
+		}
+		locals["correction"] = map[string]any{"previous": previous, "source": correction.Source}
+	}
 	if d.DeviceId != "" {
 		// the member of a device group that triggered, the device itself otherwise (SNRGY-5054)
 		locals["device_id"], locals["service_id"] = d.DeviceId, d.ServiceId

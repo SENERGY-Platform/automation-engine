@@ -264,6 +264,13 @@ func baseDescription(deployment model.Deployment, version int, element *bpmn.Ele
 		}
 		d.Qos = qos
 	}
+	switch raw := element.Attributes["corrections"]; raw {
+	case "":
+	case model.CorrectionsTrigger:
+		d.Corrections = raw
+	default:
+		return d, model.ValidationFailed([]model.Issue{{ElementId: element.Id, Message: "senergy:corrections must be empty or trigger"}})
+	}
 	if selection.Path != nil {
 		d.Path = selection.Path.Path
 		// the characteristic of the path is the one the source sends; the condition reads the

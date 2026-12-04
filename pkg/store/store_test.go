@@ -244,7 +244,7 @@ func TestEventDescriptionsAreReadByRevision(t *testing.T) {
 			}
 			descriptions := []model.EventDescription{
 				{Id: "e1", DeploymentId: "d1", Version: 1, ElementId: "a", Namespace: "processes", Owner: "alice", MessageName: "d1_a", DeviceId: "x", ServiceId: "s", Topic: "t1", Script: "true", ValueVariable: "v", Variables: map[string]string{"k": "1"}, AspectIds: []string{"air"}, Service: []byte(`{"id":"s"}`)},
-				{Id: "e2", DeploymentId: "d1", Version: 1, ElementId: "a", Namespace: "processes", Owner: "alice", MessageName: "d1_a", DeviceGroupId: "g", Topic: "t2", Script: "true", ValueVariable: "v"},
+				{Id: "e2", DeploymentId: "d1", Version: 1, ElementId: "a", Namespace: "processes", Owner: "alice", MessageName: "d1_a", DeviceGroupId: "g", Topic: "t2", Script: "true", ValueVariable: "v", Corrections: model.CorrectionsTrigger},
 				{Id: "e3", DeploymentId: "d1", Version: 1, ElementId: "b", Namespace: "processes", Owner: "alice", MessageName: "d1_b", ConnectionDeviceId: "dev", LocalDeviceId: "local-dev", Topic: "device_log", Script: "true", ValueVariable: "v"},
 			}
 			if err := tx.ReplaceEventDescriptions("d1", 1, descriptions, []string{"g"}, t0); err != nil {
@@ -256,6 +256,9 @@ func TestEventDescriptionsAreReadByRevision(t *testing.T) {
 			}
 			if all[2].ConnectionDeviceId != "dev" || all[2].LocalDeviceId != "local-dev" || all[0].ConnectionDeviceId != "" {
 				return fmt.Errorf("the connection device is stored with the description (SNRGY-5151): %+v", all)
+			}
+			if all[1].Corrections != model.CorrectionsTrigger || all[0].Corrections != "" || all[2].Corrections != "" {
+				return fmt.Errorf("the handling of corrections is stored with the description: %+v", all)
 			}
 			first = latest
 			deployments, err := tx.DeploymentsOfDeviceGroup("g")

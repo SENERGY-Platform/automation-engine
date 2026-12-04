@@ -12530,6 +12530,10 @@
                     "description": "the device whose connection state the description evaluates (platform id); its value is\n\"online\" or \"offline\" without unmarshalling (SNRGY-5151)",
                     "type": "string"
                 },
+                "corrections": {
+                    "description": "how a correction of a value already sent is handled (senergy:corrections): empty ignores it,\nCorrectionsTrigger evaluates it like a value, with the local variable correction",
+                    "type": "string"
+                },
                 "deployment_id": {
                     "type": "string"
                 },
