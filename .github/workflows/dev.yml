@@ -27,7 +27,7 @@ jobs:
         uses: docker/setup-buildx-action@v3
       # the Dockerfile cross-compiles, so arm64 needs no QEMU; arm/v7 is not supported (FOG-02)
       - name: Build and push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
