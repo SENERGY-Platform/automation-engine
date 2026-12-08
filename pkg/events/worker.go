@@ -298,11 +298,61 @@ type DeviceMessage struct {
 	ServiceId string         `json:"service_id"`
 	Value     map[string]any `json:"value"`
 	// set when the message replaces the value of the record time; a nil value then deletes it
-	Correction *Correction `json:"correction,omitempty"`
+	Correction *DeviceCorrection `json:"correction,omitempty"`
+}
+
+// DeviceCorrection is the correction object of a device message. Previous mirrors the envelope: an
+// object with the single key "value", which holds the replaced value in the form of the value of
+// the message, time field included. Source names who corrected.
+type DeviceCorrection struct {
+	Previous *PreviousValue `json:"previous,omitempty" description:"the replaced value in the form of the envelope: {\"value\": <value of the message as it was sent before>}; absent, null or without value: the sender did not name it"`
+	Source   string         `json:"source,omitempty"`
+}
+
+// PreviousValue is the previous value of a device correction, wrapped like the value of the envelope.
+type PreviousValue struct {
+	Value map[string]any `json:"value"`
+}
+
+// UnmarshalJSON reads what is not of the form {"value": {...}} as no previous value, so that a
+// sender of the former form (the value itself) does not make the whole message unreadable. A former
+// previous whose service has an output named value is misread as the new form.
+func (this *PreviousValue) UnmarshalJSON(raw []byte) error {
+	this.Value = unwrapPrevious(raw, "value")
+	return nil
+}
+
+// unwrapPrevious returns the object under key of a previous, nil if previous is no object or holds
+// no object under key.
+func unwrapPrevious(raw []byte, key string) map[string]any {
+	var wrapper map[string]json.RawMessage
+	if json.Unmarshal(raw, &wrapper) != nil {
+		return nil
+	}
+	var inner map[string]any
+	if json.Unmarshal(wrapper[key], &inner) != nil {
+		return nil
+	}
+	return inner
+}
+
+// correction converts to the internal form, in which Previous is the value itself: what the
+// condition script sees and what is stored. A previous without value is no previous.
+func (this *DeviceCorrection) correction() *Correction {
+	if this == nil {
+		return nil
+	}
+	c := &Correction{Source: this.Source}
+	if this.Previous != nil {
+		c.Previous = this.Previous.Value
+	}
+	return c
 }
 
 // Correction marks a message as the correction of a value sent before, at the same record time.
-// Previous is the value replaced, if the sender knows it; Source names who corrected.
+// Previous is the value replaced, if the sender knows it, in the form of the value of the
+// message (unwrapped from the message, see DeviceCorrection and OperatorCorrection); Source names
+// who corrected.
 type Correction struct {
 	Previous map[string]any `json:"previous,omitempty"`
 	Source   string         `json:"source,omitempty"`
@@ -315,7 +365,41 @@ type OperatorMessage struct {
 	OperatorId string         `json:"operator_id" description:"id of the operator in the pipeline"`
 	Analytics  map[string]any `json:"analytics" description:"outputs of the operator; the local variable event of the correlation"`
 	// set when the message replaces the output of the record time; nil analytics then delete it
-	Correction *Correction `json:"correction,omitempty" description:"marks the message as the correction of an output sent before"`
+	Correction *OperatorCorrection `json:"correction,omitempty" description:"marks the message as the correction of an output sent before"`
+}
+
+// OperatorCorrection is the correction object of an operator message. Previous mirrors the
+// envelope: an object with the single key "analytics", which holds the replaced outputs in the
+// form of the analytics of the message. Source names who corrected.
+type OperatorCorrection struct {
+	Previous *PreviousAnalytics `json:"previous,omitempty" description:"the replaced outputs in the form of the envelope: {\"analytics\": <analytics of the message as it was sent before>}; absent, null or without analytics: the sender did not name it"`
+	Source   string             `json:"source,omitempty"`
+}
+
+// PreviousAnalytics is the previous value of an operator correction, wrapped like the analytics of
+// the envelope.
+type PreviousAnalytics struct {
+	Analytics map[string]any `json:"analytics"`
+}
+
+// UnmarshalJSON reads what is not of the form {"analytics": {...}} as no previous value, so that a
+// sender of the former form (the analytics themselves) does not make the whole message unreadable.
+// A former previous whose operator has an output named analytics is misread as the new form.
+func (this *PreviousAnalytics) UnmarshalJSON(raw []byte) error {
+	this.Analytics = unwrapPrevious(raw, "analytics")
+	return nil
+}
+
+// correction converts to the internal form, see DeviceCorrection.correction.
+func (this *OperatorCorrection) correction() *Correction {
+	if this == nil {
+		return nil
+	}
+	c := &Correction{Source: this.Source}
+	if this.Previous != nil {
+		c.Previous = this.Previous.Analytics
+	}
+	return c
 }
 
 // ConnectionMessage is a message of platform-connector on the device_log topic: the connection
@@ -363,7 +447,7 @@ func (this *Worker) Handle(ctx context.Context, m Message) error {
 		}
 		key = analyticsKey(o.PipelineId, o.OperatorId)
 		payload = o.Analytics
-		correction, deletion = o.Correction, o.Correction != nil && o.Analytics == nil
+		correction, deletion = o.Correction.correction(), o.Correction != nil && o.Analytics == nil
 		if payload == nil {
 			payload = map[string]any{}
 		}
@@ -376,7 +460,7 @@ func (this *Worker) Handle(ctx context.Context, m Message) error {
 		}
 		key = serviceKey(e.DeviceId, e.ServiceId)
 		payload = e.Value
-		correction, deletion = e.Correction, e.Correction != nil && e.Value == nil
+		correction, deletion = e.Correction.correction(), e.Correction != nil && e.Value == nil
 	}
 	this.mux.RLock()
 	descriptions := make([]model.EventDescription, 0, len(this.index[key]))

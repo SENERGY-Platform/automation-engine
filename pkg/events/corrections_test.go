@@ -18,6 +18,7 @@ package events_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -28,14 +29,14 @@ import (
 	"github.com/SENERGY-Platform/automation-engine/pkg/model"
 )
 
-// correctionOutputs keep what the correction gave the process: the source, and the previous
-// value, -1 where the message was no correction and -2 where it named no previous value
-func correctionOutputs() string {
+// correctionOutputs keep what the correction gave the process: the source, and the field of the
+// previous value, -1 where the message was no correction and -2 where it named no previous value
+func correctionOutputs(field string) string {
 	return b.IO(
 		b.OutScript("last", "event"),
 		b.OutScript("count", "typeof count == 'undefined' ? 1 : count + 1"),
 		b.OutScript("source", "typeof correction == 'undefined' ? 'none' : correction.source"),
-		b.OutScript("prev", "typeof correction == 'undefined' ? -1 : (correction.previous == null ? -2 : correction.previous.value)"),
+		b.OutScript("prev", "typeof correction == 'undefined' ? -1 : (correction.previous == null ? -2 : correction.previous."+field+")"),
 	)
 }
 
@@ -43,7 +44,7 @@ func correctionDeviceProcess(attribute string) string {
 	return b.Process(
 		b.Start("start"), b.Gateway("exclusive", "loop", ""),
 		`<bpmn:intermediateCatchEvent id="reading" senergy:function="`+measuring+`" senergy:aspect="air" senergy:characteristic="c" senergy:script="x &gt; 20" senergy:value_variable_name="x" senergy:qos="1"`+attribute+`>`+
-			correctionOutputs()+`<bpmn:messageEventDefinition/></bpmn:intermediateCatchEvent>`,
+			correctionOutputs("value")+`<bpmn:messageEventDefinition/></bpmn:intermediateCatchEvent>`,
 		b.Flow("start", "loop"), b.Flow("loop", "reading"), b.Flow("reading", "loop"),
 	)
 }
@@ -52,7 +53,7 @@ func correctionAnalyticsProcess(attribute string) string {
 	return b.Process(
 		b.Start("start"), b.Gateway("exclusive", "loop", ""),
 		`<bpmn:intermediateCatchEvent id="prediction" senergy:script="x.overall_confidence &gt;= 0.5" senergy:value_variable_name="x" senergy:qos="1"`+attribute+`>`+
-			correctionOutputs()+`<bpmn:messageEventDefinition/></bpmn:intermediateCatchEvent>`,
+			correctionOutputs("overall_confidence")+`<bpmn:messageEventDefinition/></bpmn:intermediateCatchEvent>`,
 		b.Flow("start", "loop"), b.Flow("loop", "prediction"), b.Flow("prediction", "loop"),
 	)
 }
@@ -122,6 +123,8 @@ func TestWorkerCorrectionsOfDeviceValues(t *testing.T) {
 		}
 	}
 	value := func(v float64) map[string]any { return map[string]any{"value": v} }
+	// previous mirrors the envelope: {"value": <the value of the message as it was before>}
+	previously := func(v float64) map[string]any { return map[string]any{"value": value(v)} }
 	variable := func(instance string, name string) any {
 		vars, _ := c.GetVariables(ctx, alice, "processes", instance)
 		for _, v := range vars {
@@ -149,7 +152,7 @@ func TestWorkerCorrectionsOfDeviceValues(t *testing.T) {
 		}
 	}
 
-	send(2, map[string]any{"value": value(30), "correction": map[string]any{"previous": value(25), "source": "meter-extractor/jobs/j1"}}, now)
+	send(2, map[string]any{"value": value(30), "correction": map[string]any{"previous": previously(25), "source": "meter-extractor/jobs/j1"}}, now)
 	expectCounts("a correction", 1.0, 2.0)
 	if got := variable(cases[1].instance, "last"); got != 30.0 {
 		t.Errorf("the corrected value is the event: %v", got)
@@ -164,11 +167,11 @@ func TestWorkerCorrectionsOfDeviceValues(t *testing.T) {
 		t.Errorf("previous is null, source empty: %v %v", variable(cases[1].instance, "prev"), variable(cases[1].instance, "source"))
 	}
 
-	send(4, map[string]any{"value": nil, "correction": map[string]any{"previous": value(30), "source": "s"}}, now)
+	send(4, map[string]any{"value": nil, "correction": map[string]any{"previous": previously(30), "source": "s"}}, now)
 	send(5, map[string]any{"correction": map[string]any{"source": "s"}}, now)
 	expectCounts("a deletion", 1.0, 3.0)
 
-	send(6, map[string]any{"value": value(10), "correction": map[string]any{"previous": value(30)}}, now)
+	send(6, map[string]any{"value": value(10), "correction": map[string]any{"previous": previously(30)}}, now)
 	expectCounts("a correction that does not satisfy the condition", 1.0, 3.0)
 
 	send(7, map[string]any{"value": value(30), "correction": map[string]any{"source": "s"}}, now.Add(-2*time.Hour))
@@ -179,6 +182,22 @@ func TestWorkerCorrectionsOfDeviceValues(t *testing.T) {
 	if variable(cases[1].instance, "source") != "none" {
 		t.Errorf("a value after a correction has no correction variable: %v", variable(cases[1].instance, "source"))
 	}
+
+	// the former form, the value itself as previous, names no previous value in the new one
+	send(9, map[string]any{"value": value(30), "correction": map[string]any{"previous": value(25), "source": "old"}}, now)
+	expectCounts("a correction with previous in the former form", 2.0, 5.0)
+	if variable(cases[1].instance, "prev") != -2.0 || variable(cases[1].instance, "source") != "old" {
+		t.Errorf("the former form is no previous: %v %v", variable(cases[1].instance, "prev"), variable(cases[1].instance, "source"))
+	}
+
+	// previous without value, with a null value, or that is no object, names none either
+	for i, previous := range []any{map[string]any{}, map[string]any{"value": nil}, map[string]any{"other": value(25)}, "25"} {
+		send(int64(10+i), map[string]any{"value": value(30), "correction": map[string]any{"previous": previous, "source": "p"}}, now)
+		if variable(cases[1].instance, "prev") != -2.0 || variable(cases[1].instance, "source") != "p" {
+			t.Errorf("previous %v names none: %v %v", previous, variable(cases[1].instance, "prev"), variable(cases[1].instance, "source"))
+		}
+	}
+	expectCounts("corrections without a previous value", 2.0, 9.0)
 }
 
 // Corrections of analytics outputs are handled alike; the correction object of the operator
@@ -223,18 +242,35 @@ func TestWorkerCorrectionsOfAnalyticsOutputs(t *testing.T) {
 		}
 	}
 	confident := func(v float64) map[string]any { return map[string]any{"overall_confidence": v} }
-	send(1, confident(0.8), nil)
-	expectCounts("an output", 1.0, 1.0)
-	send(2, confident(0.9), map[string]any{"previous": confident(0.8), "source": "op"})
-	expectCounts("a correction", 1.0, 2.0)
-	vars, _ := c.GetVariables(ctx, alice, "processes", instances[1])
-	for _, v := range vars {
-		if v.Name == "source" && v.Value != "op" {
-			t.Errorf("the correction is a local variable: %v", v.Value)
+	// previous mirrors the envelope: {"analytics": <the analytics of the message as they were before>}
+	previously := func(v float64) map[string]any { return map[string]any{"analytics": confident(v)} }
+	expectVariables := func(step string, source any, prev any) {
+		t.Helper()
+		vars, _ := c.GetVariables(ctx, alice, "processes", instances[1])
+		got := map[string]any{}
+		for _, v := range vars {
+			got[v.Name] = v.Value
+		}
+		if got["source"] != source || got["prev"] != prev {
+			t.Errorf("%v: expected source %v and prev %v, got %v %v", step, source, prev, got["source"], got["prev"])
 		}
 	}
-	send(3, nil, map[string]any{"previous": confident(0.9), "source": "op"})
+	send(1, confident(0.8), nil)
+	expectCounts("an output", 1.0, 1.0)
+	send(2, confident(0.9), map[string]any{"previous": previously(0.8), "source": "op"})
+	expectCounts("a correction", 1.0, 2.0)
+	expectVariables("a correction", "op", 0.8)
+	send(3, nil, map[string]any{"previous": previously(0.9), "source": "op"})
 	expectCounts("a deletion", 1.0, 2.0)
 	send(4, confident(0.7), nil)
 	expectCounts("an output after the corrections", 2.0, 3.0)
+	// the former form, the analytics themselves as previous, names no previous value in the new one
+	send(5, confident(0.6), map[string]any{"previous": confident(0.7), "source": "old"})
+	expectCounts("a correction with previous in the former form", 2.0, 4.0)
+	expectVariables("a correction with previous in the former form", "old", -2.0)
+	for i, previous := range []any{map[string]any{}, map[string]any{"analytics": nil}, map[string]any{"value": confident(0.6)}, "0.6"} {
+		send(int64(6+i), confident(0.6), map[string]any{"previous": previous, "source": "p"})
+		expectVariables(fmt.Sprintf("previous %v", previous), "p", -2.0)
+	}
+	expectCounts("corrections without a previous value", 2.0, 8.0)
 }

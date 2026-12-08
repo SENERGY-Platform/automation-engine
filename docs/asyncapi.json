@@ -1335,11 +1335,11 @@
                 },
                 "type": "object"
             },
-            "EventsCorrection": {
+            "EventsDeviceCorrection": {
                 "properties": {
                     "previous": {
-                        "additionalProperties": {},
-                        "type": "object"
+                        "$ref": "#/components/schemas/EventsPreviousValue",
+                        "description": "the replaced value in the form of the envelope: {\"value\": \u003cvalue of the message as it was sent before\u003e}; absent, null or without value: the sender did not name it"
                     },
                     "source": {
                         "type": "string"
@@ -1350,7 +1350,7 @@
             "EventsDeviceMessage": {
                 "properties": {
                     "correction": {
-                        "$ref": "#/components/schemas/EventsCorrection"
+                        "$ref": "#/components/schemas/EventsDeviceCorrection"
                     },
                     "device_id": {
                         "type": "string"
@@ -1368,6 +1368,18 @@
                 },
                 "type": "object"
             },
+            "EventsOperatorCorrection": {
+                "properties": {
+                    "previous": {
+                        "$ref": "#/components/schemas/EventsPreviousAnalytics",
+                        "description": "the replaced outputs in the form of the envelope: {\"analytics\": \u003canalytics of the message as it was sent before\u003e}; absent, null or without analytics: the sender did not name it"
+                    },
+                    "source": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "EventsOperatorMessage": {
                 "properties": {
                     "analytics": {
@@ -1379,7 +1391,7 @@
                         ]
                     },
                     "correction": {
-                        "$ref": "#/components/schemas/EventsCorrection",
+                        "$ref": "#/components/schemas/EventsOperatorCorrection",
                         "description": "marks the message as the correction of an output sent before"
                     },
                     "operator_id": {
@@ -1389,6 +1401,30 @@
                     "pipeline_id": {
                         "description": "id of the pipeline in analytics-pipeline",
                         "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "EventsPreviousAnalytics": {
+                "properties": {
+                    "analytics": {
+                        "additionalProperties": {},
+                        "type": [
+                            "object",
+                            "null"
+                        ]
+                    }
+                },
+                "type": "object"
+            },
+            "EventsPreviousValue": {
+                "properties": {
+                    "value": {
+                        "additionalProperties": {},
+                        "type": [
+                            "object",
+                            "null"
+                        ]
                     }
                 },
                 "type": "object"
