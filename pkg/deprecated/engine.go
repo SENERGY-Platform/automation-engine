@@ -25,9 +25,10 @@ import (
 	"github.com/SENERGY-Platform/automation-engine/pkg/model"
 )
 
-// The routes of camunda-engine-wrapper (Kong /process/engine): v2, and of v1 the start and the
-// list of deployments, which process-scheduler and api-aggregator use. Deployments and
-// instances are those of the namespace processes in the cloud.
+// The routes of camunda-engine-wrapper (Kong /process/engine): v2, and of v1 the start, which
+// process-scheduler uses, and the list of deployments, which api-aggregator read until its
+// removal (SNRGY-3480). Deployments and instances are those of the namespace processes in the
+// cloud.
 
 // ProcessInstance is a running instance in the form of Camunda.
 type ProcessInstance struct {
