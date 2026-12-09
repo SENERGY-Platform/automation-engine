@@ -120,7 +120,7 @@ func (this *Type) read(ctx context.Context, token string, deviceId string) (stri
 		return Unknown, nil
 	}
 	if this.gateway == nil {
-		return "", permanent("the connection state of a device is read from the device-manager of the gateway, which is not configured (DEVICE_MANAGER_URL)")
+		return "", permanent("the connection state of a device is read from the device-manager of the gateway, which is not configured (GATEWAY_DEVICE_MANAGER_URL)")
 	}
 	device, err, code := this.devices.ReadDevice(ctx, deviceId, token, devicerepomodel.READ)
 	if err != nil {

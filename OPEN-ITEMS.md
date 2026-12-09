@@ -80,7 +80,7 @@ Feature branches, each forked from the default branch. Since 2026-10-22 all of t
 
 - [ ] **Task (operations):** Existing databases do not take the new allowlist of `DefaultNamespaces` (`NAMESPACES` creates only missing namespaces): add `device_connection` to the allowed task types of the namespace `processes` through the admin API, per cloud. Without it a model with that task is rejected.
 - [ ] **Task (operations):** `DEVICE_LOG_TOPIC` defaults to `device_log`; rancher-2-defs needs a change only if the topic of platform-connector is named differently.
-- [ ] **Task (mgw-module-repository):** The process module needs the new image and a dependency on `github.com/SENERGY-Platform/device-management-service/mgw-module` with `DEVICE_MANAGER_URL` set to `http://{ref}`. Without it a gateway cannot read the state at start or for the task.
+- [ ] **Task (mgw-module-repository):** The process module needs the new image and a dependency on `github.com/SENERGY-Platform/device-management-service/mgw-module` with `GATEWAY_DEVICE_MANAGER_URL` set to `http://{ref}`; the Modfile still sets the former name `DEVICE_MANAGER_URL`, which an engine with the rename of 2026-12-09 no longer reads. Without it a gateway cannot read the state at start or for the task.
 - [ ] **Task (web-ui):** Branch `feat/device-connection`: the deploy dialog offers the devices of the user for events as the generic event source `connectionState`, the smart-service designer offers the connection state of iot form fields as `{"device_connection": ${field}}`. Release, pin and confirmation of the texts are open.
 - [ ] **Note:** A gateway with an older engine stores the descriptions and never evaluates them; there is no version gate (`docs/device-connection-state.md`).
 

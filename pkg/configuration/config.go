@@ -108,12 +108,8 @@ type Config struct {
 	// api-docs-provider, e.g. http://api.swagger:5000: the cloud engine uploads docs/asyncapi.json on
 	// start, as the other platform services do, for API Docs of the web-ui; empty uploads nothing
 	ApiDocsProviderBaseUrl string `json:"api_docs_provider_base_url" env_var:"API_DOCS_PROVIDER_BASE_URL"`
-	// services and options of the module task types of smart services (TASK-29). On a gateway it is
-	// the device-manager of the gateway instead, e.g. http://device-manager:8080: the connection
-	// state of devices at start and for the task device_connection (SNRGY-5151); empty makes that
-	// task fail. The cloud does not use it for connection states.
-	DeviceManagerUrl string `json:"device_manager_url" env_var:"DEVICE_MANAGER_URL"`
-	FlowEngineUrl    string `json:"flow_engine_url" env_var:"FLOW_ENGINE_URL"`
+	// services and options of the module task types of smart services (TASK-29)
+	FlowEngineUrl string `json:"flow_engine_url" env_var:"FLOW_ENGINE_URL"`
 	// analytics-flow-repo; flows used by deployments are checked for changes (SMS-15)
 	FlowRepoUrl string `json:"flow_repo_url" env_var:"FLOW_REPO_URL"`
 	// how often the resources deployments use are checked for changes; "off" or "0" switches it off
@@ -171,7 +167,8 @@ type Config struct {
 	DeviceTopic                string   `json:"device_topic" env_var:"DEVICE_TOPIC"`
 	DeviceGroupTopic           string   `json:"device_group_topic" env_var:"DEVICE_GROUP_TOPIC"`
 
-	// device commands are available when device-repository and marshaller are configured (TASK-01)
+	// device commands are available when device-repository and marshaller are configured (TASK-01);
+	// in the cloud the task type device_repository writes its device groups there (TASK-25)
 	DeviceRepositoryUrl string `json:"device_repository_url" env_var:"DEVICE_REPOSITORY_URL"`
 	MarshallerUrl       string `json:"marshaller_url" env_var:"MARSHALLER_URL"`
 	// empty: services that only send events cannot be read (TASK-08)
@@ -227,6 +224,10 @@ type Config struct {
 	MqttPassword types.Secret `json:"mqtt_password" env_var:"MQTT_PASSWORD"`
 	// fog: mgw-last-value, the last values of event services
 	LastValueUrl string `json:"last_value_url" env_var:"LAST_VALUE_URL"`
+	// fog: the device-manager of the gateway, e.g. http://device-manager:8080: the connection state
+	// of devices at start and for the task device_connection (SNRGY-5151); empty makes that task
+	// fail and the first message of each device count as a change. The cloud ignores it.
+	GatewayDeviceManagerUrl string `json:"gateway_device_manager_url" env_var:"GATEWAY_DEVICE_MANAGER_URL"`
 	// fog: the prefix of the command ids of this engine on the broker of the gateway
 	LocalCommandPrefix string `json:"local_command_prefix" env_var:"LOCAL_COMMAND_PREFIX"`
 	// fog: concepts for commands before payload version 3 are refreshed at this interval

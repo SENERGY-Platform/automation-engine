@@ -208,7 +208,7 @@ func main() {
 	g.operation(receive, g.channel("deviceManager", "device-manager/device/{connector}",
 		"Device connectors report the devices they manage to the device-manager of a gateway; the engine reads the state of the "+
 			"devices from these messages (QoS 1) for event descriptions that name the connection of a device and passes on only a change. "+
-			"The state at start comes from DEVICE_MANAGER_URL (SNRGY-5151).", gatewayMqtt,
+			"The state at start comes from GATEWAY_DEVICE_MANAGER_URL (SNRGY-5151).", gatewayMqtt,
 		"connector", "module id or ref of the connector"),
 		new(DeviceManagerMessage), "DeviceManagerMessage", "evaluate device connection events")
 	g.operation(receive, g.channel("deviceManagerWill", "device-manager/device/{connector}/lw",

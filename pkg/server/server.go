@@ -308,8 +308,8 @@ func New(ctx context.Context, config configuration.Config, logger *slog.Logger, 
 	// the connection state of a device (SNRGY-5151): device-repository in the cloud, the
 	// device-manager of the gateway on a gateway
 	var deviceManager *events.DeviceManager
-	if config.DeviceManagerUrl != "" && fog {
-		deviceManager = events.NewDeviceManager(config.DeviceManagerUrl)
+	if config.GatewayDeviceManagerUrl != "" && fog {
+		deviceManager = events.NewDeviceManager(config.GatewayDeviceManagerUrl)
 	}
 	if repo != nil {
 		if fog {
@@ -872,8 +872,8 @@ func (this *Server) Close() error {
 
 // moduleSettings are the values of the former module workers (TASK-29)
 func moduleSettings(config configuration.Config, iot devicerepositoryclient.Interface, selection dsclient.Client) modules.Settings {
-	return modules.Settings{
-		DeviceRepository: iot, DeviceSelection: selection, DeviceSelectionUrl: config.DeviceSelectionUrl, DeviceManagerUrl: config.DeviceManagerUrl,
+	settings := modules.Settings{
+		DeviceRepository: iot, DeviceSelection: selection, DeviceSelectionUrl: config.DeviceSelectionUrl,
 		FlowEngineUrl: config.FlowEngineUrl, FlowParserUrl: config.FlowParserUrl, ImportDeployUrl: config.ImportDeployUrl, ServingServiceUrl: config.ServingServiceUrl,
 		FlowRepoUrl: config.FlowRepoUrl, ImportRepositoryUrl: config.ImportRepositoryUrl,
 		AnalyticsEnableMultiplePaths: config.AnalyticsEnableMultiplePaths, AnalyticsDevicePathPrefix: config.AnalyticsDevicePathPrefix,
@@ -883,4 +883,10 @@ func moduleSettings(config configuration.Config, iot devicerepositoryclient.Inte
 		WaitForGateway: config.WaitForGateway, WaitForGatewayTimeout: configuration.Duration(config.WaitForGatewayTimeout),
 		WaitForGatewayFailOnTimeout: config.WaitForGatewayOnTimeout == configuration.WaitForGatewayFail,
 	}
+	// device groups are written to device-repository in the cloud; on a gateway it is the
+	// read-only mirror, so the task type device_repository stays unavailable there
+	if config.Mode != "fog" {
+		settings.DeviceRepositoryUrl = config.DeviceRepositoryUrl
+	}
+	return settings
 }

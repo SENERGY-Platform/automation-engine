@@ -49,11 +49,13 @@ type Settings struct {
 	DeviceRepository   devicerepository.Interface
 	DeviceSelection    dsclient.Client
 	DeviceSelectionUrl string
-	DeviceManagerUrl   string
-	FlowEngineUrl      string
-	FlowParserUrl      string
-	ImportDeployUrl    string
-	ServingServiceUrl  string
+	// device-repository the task type device_repository writes its device groups to; empty on a
+	// gateway
+	DeviceRepositoryUrl string
+	FlowEngineUrl       string
+	FlowParserUrl       string
+	ImportDeployUrl     string
+	ServingServiceUrl   string
 	// repositories of flows and import types, asked whether used resources changed (SMS-15)
 	FlowRepoUrl         string
 	ImportRepositoryUrl string
@@ -198,7 +200,7 @@ func (this *Runtime) Register(e *engine.Engine, settings Settings) {
 		TypeImport:                 settings.ImportDeployUrl != "",
 		TypeExport:                 settings.ServingServiceUrl != "",
 		TypeAnalytics:              settings.FlowEngineUrl != "" && settings.FlowParserUrl != "" && settings.DeviceRepository != nil,
-		TypeDeviceRepository:       settings.DeviceManagerUrl != "" && settings.DeviceSelectionUrl != "",
+		TypeDeviceRepository:       settings.DeviceRepositoryUrl != "" && settings.DeviceSelectionUrl != "",
 	}
 	for name, t := range this.types {
 		if configured[name] {

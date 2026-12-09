@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/SENERGY-Platform/automation-engine/pkg/engine"
@@ -145,7 +146,8 @@ func TestGatewayWithoutADeviceManagerFailsWithAMessage(t *testing.T) {
 	r := &repo{devices: map[string]models.Device{"d1": {Id: "d1", LocalId: "l1"}}}
 	_, err := deviceconnection.NewLocal(r, tokens, nil).Execute(context.Background(), taskOf("d1"))
 	var permanent *engine.PermanentError
-	if !errors.As(err, &permanent) || permanent.Message == "" {
+	// the message names the variable the operator of the gateway sets
+	if !errors.As(err, &permanent) || !strings.Contains(permanent.Message, "GATEWAY_DEVICE_MANAGER_URL") {
 		t.Fatalf("%v", err)
 	}
 }

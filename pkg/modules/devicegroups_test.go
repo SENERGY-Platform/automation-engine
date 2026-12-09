@@ -37,7 +37,7 @@ import (
 
 // The cases in testdata/devicegroups are the test cases of
 // smart-service-module-worker-device-repository v0.1.2: the inputs of the Camunda task, the
-// answers of device-manager and device-selection, the requests the worker sent to them and the
+// answers of device-repository and device-selection, the requests the worker sent to them and the
 // module it stored. Ids of Camunda are replaced by those of the engine before comparing.
 
 type replayResponse struct {
@@ -118,32 +118,38 @@ func TestDeviceGroupsSendTheRequestsOfTheWorker(t *testing.T) {
 		name := entry.Name()
 		t.Run(name, func(t *testing.T) {
 			dir := filepath.Join("testdata/devicegroups", name)
-			manager, selection := &replay{}, &replay{}
-			readJson(t, dir, "device_repository_responses.json", &manager.responses)
+			deviceRepository, selection := &replay{}, &replay{}
+			readJson(t, dir, "device_repository_responses.json", &deviceRepository.responses)
 			readJson(t, dir, "device_selection_responses.json", &selection.responses)
 			var tasks []struct {
 				Variables map[string]struct{ Value any } `json:"variables"`
 			}
 			readJson(t, dir, "camunda_tasks.json", &tasks)
-			var managerRequests, selectionRequests, repository []analyticsRequest
-			readJson(t, dir, "device_repository_requests.json", &managerRequests)
+			var deviceRepositoryRequests, selectionRequests, repository []analyticsRequest
+			readJson(t, dir, "device_repository_requests.json", &deviceRepositoryRequests)
 			readJson(t, dir, "device_selection_requests.json", &selectionRequests)
 			readJson(t, dir, "expected_smart_service_repo_requests.json", &repository)
 			var existing []model.Module
 			readJson(t, dir, "module_list_response.json", &existing)
 
-			managerServer, selectionServer := httptest.NewServer(manager), httptest.NewServer(selection)
-			t.Cleanup(managerServer.Close)
+			deviceRepositoryServer, selectionServer := httptest.NewServer(deviceRepository), httptest.NewServer(selection)
+			t.Cleanup(deviceRepositoryServer.Close)
 			t.Cleanup(selectionServer.Close)
+			// the device-manager of a gateway is no target of device groups (DEVICE_REPOSITORY_URL)
+			gatewayManager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("request to the device-manager of a gateway: %v %v", r.Method, r.URL)
+				http.Error(w, "unexpected", http.StatusInternalServerError)
+			}))
+			t.Cleanup(gatewayManager.Close)
 			srv := newServer(t, func(c *configuration.Config) {
-				c.DeviceManagerUrl, c.DeviceSelectionUrl = managerServer.URL, selectionServer.URL
+				c.DeviceRepositoryUrl, c.DeviceSelectionUrl, c.GatewayDeviceManagerUrl = deviceRepositoryServer.URL, selectionServer.URL, gatewayManager.URL
 			})
 
 			c := srv.Controller
-			inst, d := runWorkerTask(t, srv, "device_repository", tasks[0].Variables, existing, managerServer.URL)
+			inst, d := runWorkerTask(t, srv, "device_repository", tasks[0].Variables, existing, deviceRepositoryServer.URL)
 			// the job of the task is the Camunda task; its id is part of the group attributes
 			jobId := ""
-			for _, request := range manager.requests() {
+			for _, request := range deviceRepository.requests() {
 				var group struct {
 					Attributes []struct{ Key, Value string }
 				}
@@ -154,14 +160,14 @@ func TestDeviceGroupsSendTheRequestsOfTheWorker(t *testing.T) {
 					}
 				}
 			}
-			if len(managerRequests) > 0 && jobId == "" {
-				t.Fatalf("no task attribute: %+v", manager.requests())
+			if len(deviceRepositoryRequests) > 0 && jobId == "" {
+				t.Fatalf("no task attribute: %+v", deviceRepository.requests())
 			}
 			replace := strings.NewReplacer("process-instance-1", inst.Id, "process-definition-1", d.Id, `"task1"`, `"`+jobId+`"`, ".task1", "."+jobId)
-			sameRequests(t, "device-manager", managerRequests, manager.requests(), replace)
+			sameRequests(t, "device-repository", deviceRepositoryRequests, deviceRepository.requests(), replace)
 			sameRequests(t, "device-selection", selectionRequests, selection.requests(), replace)
 
-			sameModules(t, c, inst.Id, repository, existing, replace, managerServer.URL)
+			sameModules(t, c, inst.Id, repository, existing, replace, deviceRepositoryServer.URL)
 		})
 	}
 }

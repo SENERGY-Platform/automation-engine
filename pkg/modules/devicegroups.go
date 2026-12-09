@@ -35,7 +35,7 @@ const deviceGroupPrefix = TypeDeviceRepository + "."
 // the module type the device_repository task gives its groups
 const deviceGroupModuleType = "device_repository_create_device_group"
 
-// deviceGroupHandler creates or, by key, updates a device group at device-manager (TASK-25);
+// deviceGroupHandler creates or, by key, updates a device group at device-repository (TASK-25);
 // behavior of smart-service-module-worker-device-repository.
 type deviceGroupHandler struct {
 	runtime *Runtime
@@ -99,7 +99,7 @@ func (this *deviceGroupHandler) create(ctx context.Context, task Task, deviceIds
 	option, _ := json.Marshal(compat.IotOption{DeviceGroupSelection: &compat.DeviceGroupSelection{Id: created.Id}})
 	outputs := map[string]any{"done_event": "permission_done_" + created.Id, "device_group_id": created.Id, "device_group_iot_option": string(option)}
 	module := model.Module{Id: task.ModuleId("create_device_group"), ModuleType: deviceGroupModuleType, Data: outputs, Keys: keys,
-		DeleteInfo: &model.ModuleDeleteInfo{Url: this.runtime.settings.DeviceManagerUrl + "/device-groups/" + url.PathEscape(created.Id), UserId: task.Owner}}
+		DeleteInfo: &model.ModuleDeleteInfo{Url: this.runtime.settings.DeviceRepositoryUrl + "/device-groups/" + url.PathEscape(created.Id), UserId: task.Owner}}
 	return []model.Module{module}, outputs, nil
 }
 
@@ -130,7 +130,7 @@ func (this *deviceGroupHandler) sendRequest(ctx context.Context, task Task, meth
 		}
 		group.Criteria = helper.Criteria
 	}
-	target := this.runtime.settings.DeviceManagerUrl + "/device-groups"
+	target := this.runtime.settings.DeviceRepositoryUrl + "/device-groups"
 	if method == http.MethodPut {
 		target += "/" + url.PathEscape(groupId)
 	}

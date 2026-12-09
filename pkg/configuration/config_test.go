@@ -42,6 +42,26 @@ func TestLoadReadsEnvironment(t *testing.T) {
 	}
 }
 
+// device groups of smart services go to device-repository in the cloud; the device-manager of a
+// gateway has a name of its own, the cloud has no device-manager (SNRGY-5151)
+func TestDeviceRepositoryAndGatewayDeviceManagerFromEnvironment(t *testing.T) {
+	t.Setenv("DEVICE_REPOSITORY_URL", "http://api.device-repository:8080")
+	t.Setenv("AUTH_ENDPOINT", "http://keycloak:8080")
+	t.Setenv("GATEWAY_DEVICE_MANAGER_URL", "http://device-manager:8080")
+	config, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.DeviceRepositoryUrl != "http://api.device-repository:8080" || config.GatewayDeviceManagerUrl != "http://device-manager:8080" {
+		t.Fatalf("unexpected %v, %v", config.DeviceRepositoryUrl, config.GatewayDeviceManagerUrl)
+	}
+	t.Setenv("GATEWAY_DEVICE_MANAGER_URL", "")
+	t.Setenv("DEVICE_MANAGER_URL", "http://device-manager:8080")
+	if config, err = Load(""); err != nil || config.GatewayDeviceManagerUrl != "" {
+		t.Fatalf("DEVICE_MANAGER_URL is no longer read: %v, %v", config.GatewayDeviceManagerUrl, err)
+	}
+}
+
 // the process module of the gateway sets both (SNRGY-5093); round robin, as the cloud has run
 // it since the external-task-worker, and one place, as before the setting
 func TestGroupSchedulerAndConcurrencyFromEnvironment(t *testing.T) {

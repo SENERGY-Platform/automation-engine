@@ -211,7 +211,7 @@ func TestDeviceManagerSourceWithoutASnapshotCountsTheFirstMessage(t *testing.T) 
 // device-manager topics, and not the state it read at start (SNRGY-5151).
 func TestGatewayEvaluatesConnectionsOfItsDeviceManager(t *testing.T) {
 	manager := deviceManager(t, map[string]events.ManagedDevice{"local-d1": {State: "online", ModuleId: "c1"}, "local-d2": {State: "online", ModuleId: "c1"}})
-	srv, broker := newFogServerWith(t, func(config *configuration.Config) { config.DeviceManagerUrl = manager.URL })
+	srv, broker := newFogServerWith(t, func(config *configuration.Config) { config.GatewayDeviceManagerUrl = manager.URL })
 	c := srv.Controller
 	d, err := c.CreateDeployment(ctx, alice, "processes", model.DeploymentInput{Xml: connectionProcess(""),
 		Selections: map[string]model.Selection{"presence": {ConnectionDeviceId: "d1"}}})
