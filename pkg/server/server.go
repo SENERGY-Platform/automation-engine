@@ -200,7 +200,12 @@ func New(ctx context.Context, config configuration.Config, logger *slog.Logger, 
 		adminToken = auth.ClientCredentials(config.AuthEndpoint, config.AuthClientId, config.AuthClientSecret.Value())
 	}
 	if userToken == nil && config.AuthEndpoint != "" {
-		userToken = auth.NewTokenExchange(config.AuthEndpoint, config.AuthClientId, config.AuthClientSecret.Value()).Token
+		assertionKeys, err := auth.LoadAssertionKeys(config.AuthAssertionKeys.Value())
+		if err != nil {
+			s.Close()
+			return nil, err
+		}
+		userToken = auth.NewJWTGrant(config.AuthEndpoint, config.AuthClientId, config.AuthClientSecret.Value(), assertionKeys).Token
 	}
 	fog := config.Mode == "fog"
 	// the services of a gateway check no tokens; the mirror sets its own user (FOG-01)

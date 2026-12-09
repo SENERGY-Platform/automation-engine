@@ -22,11 +22,14 @@
 //   - POST .../token with grant_type=client_credentials: a token of the client with the realm
 //     role admin, for the internal calls of the engine
 //   - POST .../token with requested_subject: a token of that user (token exchange)
+//   - POST .../token with grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer: a token of the
+//     sub of the assertion (JWT authorization grant); the assertion is not verified
 //   - GET /token/{user}?roles=admin,user: "Bearer ..." for curl and API tools
 //   - POST /messages: a developer notification, logged
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log"
@@ -76,6 +79,14 @@ func main() {
 		if user := r.Form.Get("requested_subject"); user != "" {
 			token = auth.UnsignedToken(user)
 		}
+		if r.Form.Get("grant_type") == "urn:ietf:params:oauth:grant-type:jwt-bearer" {
+			subject, ok := assertionSubject(r.Form.Get("assertion"))
+			if !ok {
+				http.Error(w, `{"error":"invalid_grant","error_description":"invalid assertion"}`, http.StatusBadRequest)
+				return
+			}
+			token = auth.UnsignedToken(subject)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"access_token": strings.TrimPrefix(token, "Bearer "), "token_type": "bearer", "expires_in": 3600,
@@ -83,4 +94,23 @@ func main() {
 	})
 	log.Println("devauth listening on", address)
 	log.Fatal(http.ListenAndServe(address, mux))
+}
+
+// assertionSubject reads the sub claim of a JWT without verifying it
+func assertionSubject(assertion string) (string, bool) {
+	parts := strings.Split(assertion, ".")
+	if len(parts) != 3 {
+		return "", false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", false
+	}
+	var claims struct {
+		Sub string `json:"sub"`
+	}
+	if json.Unmarshal(raw, &claims) != nil || claims.Sub == "" {
+		return "", false
+	}
+	return claims.Sub, true
 }

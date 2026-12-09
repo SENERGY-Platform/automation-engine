@@ -20,8 +20,8 @@ package auth
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	permclient "github.com/SENERGY-Platform/permissions-v2/pkg/client"
@@ -40,34 +40,41 @@ func ClientCredentials(endpoint string, clientId string, clientSecret string) To
 	return permclient.NewTokenProvider(endpoint, clientId, clientSecret)
 }
 
-// TokenExchange gets tokens of other users through Keycloak token exchange, so that work on
-// behalf of an owner runs with the owner's rights (SEC-06). Tokens are cached until shortly
-// before they expire.
+// TokenExchange gets tokens of other users from Keycloak, so that work on behalf of an owner
+// runs with the owner's rights (SEC-06). Without assertion keys it uses the legacy token
+// exchange, with keys the JWT authorization grant. Tokens are cached until shortly before they
+// expire by the token source of service-commons.
 type TokenExchange struct {
-	endpoint     string
-	clientId     string
-	clientSecret string
-	mux          sync.Mutex
-	cache        map[string]cachedToken
+	source *jwt.JWTGrantTokenSource
 }
 
-type cachedToken struct {
-	token   string
-	expires time.Time
-}
-
+// NewTokenExchange gets tokens through the legacy Keycloak token exchange.
 func NewTokenExchange(endpoint string, clientId string, clientSecret string) *TokenExchange {
-	return &TokenExchange{endpoint: endpoint, clientId: clientId, clientSecret: clientSecret, cache: map[string]cachedToken{}}
+	return NewJWTGrant(endpoint, clientId, clientSecret, jwt.AssertionKeys{})
+}
+
+// NewJWTGrant gets tokens through the JWT authorization grant, signed with keys and verified by
+// Keycloak against the public keys stored at its identity provider. Without keys it falls back
+// to the legacy token exchange.
+func NewJWTGrant(endpoint string, clientId string, clientSecret string, keys jwt.AssertionKeys) *TokenExchange {
+	return &TokenExchange{source: jwt.NewJWTGrantTokenSource(endpoint, clientId, clientSecret, keys)}
+}
+
+// LoadAssertionKeys parses the PEM keys of the JWT authorization grant. Empty keys are no error
+// and select the legacy token exchange; unreadable keys are one.
+func LoadAssertionKeys(pemKeys string) (jwt.AssertionKeys, error) {
+	if strings.TrimSpace(pemKeys) == "" {
+		return jwt.AssertionKeys{}, nil
+	}
+	keys, err := jwt.LoadAssertionKeys(pemKeys)
+	if err != nil {
+		return jwt.AssertionKeys{}, fmt.Errorf("auth_assertion_keys: %w", err)
+	}
+	return keys, nil
 }
 
 func (this *TokenExchange) Token(userId string) (string, error) {
-	this.mux.Lock()
-	cached, ok := this.cache[userId]
-	this.mux.Unlock()
-	if ok && time.Now().Before(cached.expires) {
-		return cached.token, nil
-	}
-	token, expiration, err := jwt.ExchangeUserToken(this.endpoint, this.clientId, this.clientSecret, userId)
+	token, err := this.source.Token(userId)
 	if err != nil {
 		return "", err
 	}
@@ -76,9 +83,6 @@ func (this *TokenExchange) Token(userId string) (string, error) {
 	if !strings.HasPrefix(strings.ToLower(result), "bearer ") {
 		result = "Bearer " + result
 	}
-	this.mux.Lock()
-	this.cache[userId] = cachedToken{token: result, expires: time.Now().Add(expiration)}
-	this.mux.Unlock()
 	return result, nil
 }
 

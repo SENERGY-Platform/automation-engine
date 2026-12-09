@@ -79,6 +79,9 @@ type Config struct {
 	AuthEndpoint     string       `json:"auth_endpoint" env_var:"AUTH_ENDPOINT"`
 	AuthClientId     string       `json:"auth_client_id" env_var:"AUTH_CLIENT_ID"`
 	AuthClientSecret types.Secret `json:"auth_client_secret" env_var:"AUTH_CLIENT_SECRET"`
+	// PEM of one or more EC P-256 keys for the JWT authorization grant, which replaces the token
+	// exchange for tokens of users; the first key signs. Empty keeps the token exchange.
+	AuthAssertionKeys types.Secret `json:"auth_assertion_keys" env_var:"AUTH_ASSERTION_KEYS"`
 
 	// empty disables the target (INC-02)
 	NotifierUrl               string `json:"notifier_url" env_var:"NOTIFIER_URL"`
