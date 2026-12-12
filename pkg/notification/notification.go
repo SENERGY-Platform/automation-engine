@@ -75,6 +75,11 @@ func (this *Notifier) Notify(ctx context.Context, n store.Notification) error {
 	return this.copyToDevelopers(ctx, n)
 }
 
+// Configured tells whether a notifier URL is set. Send does nothing without one and returns nil.
+func (this *Notifier) Configured() bool {
+	return this.notifierUrl != ""
+}
+
 // Send delivers to the notifier only.
 func (this *Notifier) Send(ctx context.Context, n store.Notification) error {
 	if this.notifierUrl != "" {

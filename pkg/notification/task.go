@@ -26,6 +26,7 @@ import (
 
 	"github.com/SENERGY-Platform/automation-engine/pkg/engine"
 	"github.com/SENERGY-Platform/automation-engine/pkg/store"
+	"github.com/SENERGY-Platform/automation-engine/pkg/timer"
 )
 
 const TaskType = "notification"
@@ -38,12 +39,58 @@ const Topic = "processes"
 // the queue of the engine that also carries the incident notifications, so that a notifier out of
 // reach, e.g. the cloud behind the cloud-proxy of an offline gateway, delays it instead of ending
 // the process with an incident (FOG-05). The queue retries for a day.
+//
+// With the input deliver_within the task does not queue: it sends to the notifier at once and
+// fails with a permanent error unless the notifier confirms within that time, so that an error
+// boundary event of the task can take another way, e.g. a local alarm on a gateway whose cloud
+// is out of reach. A notification that failed this way is not queued afterwards.
 type Task struct {
-	store *store.Store
+	store  *store.Store
+	sender Sender
 }
 
-func NewTask(s *store.Store) *Task {
-	return &Task{store: s}
+// Sender is the notifier as the task needs it for the synchronous delivery.
+type Sender interface {
+	// Send delivers to the notifier and returns once it answered or ctx ended.
+	Send(ctx context.Context, n store.Notification) error
+	// Configured tells whether there is a notifier to send to; Send does nothing otherwise.
+	Configured() bool
+}
+
+func NewTask(s *store.Store, sender Sender) *Task {
+	return &Task{store: s, sender: sender}
+}
+
+// DeliverWithinInput names the optional input with the ISO 8601 duration within which the notifier
+// has to confirm the notification, up to MaxDeliverWithin. Without it the notification is queued.
+const DeliverWithinInput = "deliver_within"
+
+// MaxDeliverWithin is the longest time deliver_within may name; a task waiting longer holds a
+// worker of the engine and is better queued.
+const MaxDeliverWithin = time.Minute
+
+// deliverWithin reads the input as ISO 8601 duration of clock units; empty is none (queue)
+func deliverWithin(input map[string]any) (time.Duration, error) {
+	var raw string
+	switch v := input[DeliverWithinInput].(type) {
+	case nil:
+		return 0, nil
+	case string:
+		raw = strings.TrimSpace(v)
+	default:
+		return 0, fmt.Errorf("%v needs an ISO 8601 duration like PT1S: %v", DeliverWithinInput, v)
+	}
+	if raw == "" {
+		return 0, nil
+	}
+	d, err := timer.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%v: %w", DeliverWithinInput, err)
+	}
+	if d.Years != 0 || d.Months != 0 || d.Weeks != 0 || d.Days != 0 || d.Clock <= 0 || d.Clock > MaxDeliverWithin {
+		return 0, fmt.Errorf("%v needs a duration above 0 and up to %v: %q", DeliverWithinInput, MaxDeliverWithin, raw)
+	}
+	return d.Clock, nil
 }
 
 func text(input map[string]any, name string) string {
@@ -122,8 +169,11 @@ func silent(input map[string]any) (bool, error) {
 	}
 }
 
-// Execute queues title and message. The id follows from the job, so that executing the job again,
-// after a completion that did not reach the database, queues nothing a second time.
+// Execute queues title and message, or with deliver_within sends them and waits for the notifier.
+// The id of a queued notification follows from the job, so that executing the job again, after a
+// completion that did not reach the database, queues nothing a second time. A sent notification
+// has no such id: executing the job again sends it again (at least once), and a notification that
+// failed by timeout may have reached the notifier all the same.
 func (this *Task) Execute(ctx context.Context, task engine.Task) (engine.TaskResult, error) {
 	n := store.Notification{Id: "task-" + task.JobId, UserId: task.Owner, Title: text(task.Input, "title"), Message: text(task.Input, "message"), Topic: Topic, Namespace: task.Namespace, CreatedAt: time.Now()}
 	if n.Title == "" && n.Message == "" {
@@ -138,8 +188,32 @@ func (this *Task) Execute(ctx context.Context, task engine.Task) (engine.TaskRes
 		return engine.TaskResult{}, &engine.PermanentError{Message: err.Error()}
 	}
 	n.Tag = text(task.Input, TagInput)
+	within, err := deliverWithin(task.Input)
+	if err != nil {
+		return engine.TaskResult{}, &engine.PermanentError{Message: err.Error()}
+	}
+	if within > 0 {
+		if err := this.deliver(ctx, n, within); err != nil {
+			return engine.TaskResult{}, err
+		}
+		return engine.TaskResult{Output: map[string]any{}}, nil
+	}
 	if err := this.store.Tx(ctx, func(tx *store.Tx) error { return tx.InsertNotification(n) }); err != nil {
 		return engine.TaskResult{}, err
 	}
 	return engine.TaskResult{Output: map[string]any{}}, nil
+}
+
+// deliver sends without the queue. Every failure is permanent: a retry would exceed the time
+// the model allows, and the error boundary event of the task catches only the last attempt.
+func (this *Task) deliver(ctx context.Context, n store.Notification, within time.Duration) error {
+	if this.sender == nil || !this.sender.Configured() {
+		return &engine.PermanentError{Message: "notification not delivered: no notifier configured"}
+	}
+	ctx, cancel := context.WithTimeout(ctx, within)
+	defer cancel()
+	if err := this.sender.Send(ctx, n); err != nil {
+		return &engine.PermanentError{Message: fmt.Sprintf("notification not delivered within %v: %v", within, err)}
+	}
+	return nil
 }

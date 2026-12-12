@@ -187,7 +187,7 @@ func TestAProcessNotificationCarriesTheDuplicateWindowOfTheModel(t *testing.T) {
 func TestANotificationTaskQueuesOncePerJob(t *testing.T) {
 	storetest.Run(t, func(t *testing.T, s *store.Store) {
 		ctx := context.Background()
-		task := notification.NewTask(s)
+		task := notification.NewTask(s, notification.New("", "", slog.New(slog.NewTextHandler(io.Discard, nil))))
 		job := engine.Task{JobId: "job-1", Owner: "alice", Namespace: "processes", Input: map[string]any{"title": "hot", "message": 21}}
 		for range 2 {
 			// the second execution is the one after a completion that did not reach the database
@@ -220,7 +220,7 @@ func TestANotificationTaskQueuesOncePerJob(t *testing.T) {
 func TestANotificationTaskTakesTheDuplicateWindow(t *testing.T) {
 	storetest.Run(t, func(t *testing.T, s *store.Store) {
 		ctx := context.Background()
-		task := notification.NewTask(s)
+		task := notification.NewTask(s, notification.New("", "", slog.New(slog.NewTextHandler(io.Discard, nil))))
 		for i, window := range []any{"600", 600.0, " 600 "} {
 			job := engine.Task{JobId: fmt.Sprint("ok-", i), Owner: "alice", Input: map[string]any{"title": "hot", notification.DuplicateWindowInput: window}}
 			if _, err := task.Execute(ctx, job); err != nil {
@@ -263,7 +263,7 @@ func TestANotificationTaskTakesTheDuplicateWindow(t *testing.T) {
 func TestANotificationTaskTakesTagAndSilent(t *testing.T) {
 	storetest.Run(t, func(t *testing.T, s *store.Store) {
 		ctx := context.Background()
-		task := notification.NewTask(s)
+		task := notification.NewTask(s, notification.New("", "", slog.New(slog.NewTextHandler(io.Discard, nil))))
 		for i, silent := range []any{true, "true", " TRUE ", false, "false", "", nil} {
 			job := engine.Task{JobId: fmt.Sprint("job-", i), Owner: "alice", Input: map[string]any{"title": "dryer", notification.TagInput: fmt.Sprint("tag-", i), notification.SilentInput: silent}}
 			if _, err := task.Execute(ctx, job); err != nil {
@@ -313,4 +313,188 @@ func TestANotificationTaskTakesTagAndSilent(t *testing.T) {
 			}
 		}
 	})
+}
+
+func newTestNotifier(url string) *notification.Notifier {
+	return notification.New(url, "", slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+func dueNotifications(t *testing.T, s *store.Store) (due []store.Notification) {
+	t.Helper()
+	if err := s.Tx(context.Background(), func(tx *store.Tx) (err error) {
+		due, err = tx.DueNotifications(time.Now().Add(time.Hour), 10)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return due
+}
+
+// BPMN-09: with deliver_within the task sends to the notifier and waits for it instead of queueing
+func TestANotificationTaskWithDeliverWithinSendsSynchronously(t *testing.T) {
+	storetest.Run(t, func(t *testing.T, s *store.Store) {
+		notifier := &cloudNotifier{}
+		server := httptest.NewServer(notifier)
+		t.Cleanup(server.Close)
+		task := notification.NewTask(s, newTestNotifier(server.URL))
+		input := map[string]any{"title": "door", "message": "ring", notification.TagInput: "bell", notification.SilentInput: true, notification.DuplicateWindowInput: 5, notification.DeliverWithinInput: "PT1S"}
+		result, err := task.Execute(context.Background(), engine.Task{JobId: "job-1", Owner: "alice", Input: input})
+		if err != nil || result.Output == nil || result.Async {
+			t.Fatalf("the task completes once the notifier answered: %+v %v", result, err)
+		}
+		sent := notifier.messages()
+		if len(sent) != 1 || sent[0]["userId"] != "alice" || sent[0]["title"] != "door" || sent[0]["message"] != "ring" || sent[0]["topic"] != notification.Topic || sent[0]["tag"] != "bell" || sent[0]["query"] != "ignore_duplicates_within_seconds=5" {
+			t.Errorf("the notifier gets the notification at once: %v", sent)
+		}
+		if due := dueNotifications(t, s); len(due) != 0 {
+			t.Errorf("a synchronous notification is not queued: %+v", due)
+		}
+	})
+}
+
+func TestANotificationTaskWithDeliverWithinFailsPermanently(t *testing.T) {
+	storetest.Run(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) }))
+		t.Cleanup(failing.Close)
+		slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
+		}))
+		t.Cleanup(slow.Close)
+		gone := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		goneUrl := gone.URL
+		gone.Close()
+
+		cases := map[string]struct {
+			url      string
+			fragment string
+			within   string
+			max      time.Duration
+		}{
+			"status 500":      {failing.URL, "notification not delivered within 1s", "PT1S", 3 * time.Second},
+			"too slow":        {slow.URL, "notification not delivered within 300ms", "PT0.3S", 3 * time.Second},
+			"not reachable":   {goneUrl, "notification not delivered within 1s", "PT1S", 3 * time.Second},
+			"no notifier url": {"", "no notifier configured", "PT1S", time.Second},
+		}
+		for name, c := range cases {
+			t.Run(name, func(t *testing.T) {
+				task := notification.NewTask(s, newTestNotifier(c.url))
+				start := time.Now()
+				_, err := task.Execute(ctx, engine.Task{JobId: "job-" + name, Owner: "alice", Input: map[string]any{"title": "door", notification.DeliverWithinInput: c.within}})
+				var permanent *engine.PermanentError
+				if !errors.As(err, &permanent) || !strings.Contains(err.Error(), c.fragment) {
+					t.Fatalf("a failed delivery is a permanent error containing %q: %v", c.fragment, err)
+				}
+				if elapsed := time.Since(start); elapsed > c.max {
+					t.Errorf("the failure comes within the time of the model, not after the 10 s of the client: %v", elapsed)
+				}
+			})
+		}
+		if due := dueNotifications(t, s); len(due) != 0 {
+			t.Errorf("a failed synchronous notification is not queued: %+v", due)
+		}
+	})
+}
+
+func TestANotificationTaskRejectsABadDeliverWithin(t *testing.T) {
+	storetest.Run(t, func(t *testing.T, s *store.Store) {
+		notifier := &cloudNotifier{}
+		server := httptest.NewServer(notifier)
+		t.Cleanup(server.Close)
+		task := notification.NewTask(s, newTestNotifier(server.URL))
+		for _, within := range []any{"abc", "PT0S", "PT2M", "PT61S", "-PT1S", "P1D", "1", 1.0, true} {
+			_, err := task.Execute(context.Background(), engine.Task{JobId: "bad", Owner: "alice", Input: map[string]any{"title": "door", notification.DeliverWithinInput: within}})
+			var permanent *engine.PermanentError
+			if !errors.As(err, &permanent) || !strings.Contains(err.Error(), notification.DeliverWithinInput) {
+				t.Errorf("%#v is a permanent error naming the input: %v", within, err)
+			}
+		}
+		if sent := notifier.messages(); len(sent) != 0 {
+			t.Errorf("nothing is sent for a bad value: %v", sent)
+		}
+		// the largest value and the empty ones
+		if _, err := task.Execute(context.Background(), engine.Task{JobId: "max", Owner: "alice", Input: map[string]any{"title": "door", notification.DeliverWithinInput: "PT1M"}}); err != nil {
+			t.Errorf("PT1M is allowed: %v", err)
+		}
+		for i, within := range []any{"", " ", nil} {
+			if _, err := task.Execute(context.Background(), engine.Task{JobId: fmt.Sprint("queued-", i), Owner: "alice", Input: map[string]any{"title": "door", notification.DeliverWithinInput: within}}); err != nil {
+				t.Errorf("%#v queues as without the input: %v", within, err)
+			}
+		}
+		if due := dueNotifications(t, s); len(due) != 3 {
+			t.Errorf("an empty deliver_within queues: %+v", due)
+		}
+	})
+}
+
+// BPMN-09: a model catches a notification that was not delivered in time at an error boundary event
+// and takes another way, e.g. a doorbell on a gateway whose cloud is away
+func TestAProcessNotificationNotDeliveredInTimeTakesTheErrorBoundary(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	notifier := &cloudNotifier{}
+	notifier.offline.Store(true)
+	notifierServer := httptest.NewServer(notifier)
+	t.Cleanup(notifierServer.Close)
+
+	config := configuration.Default()
+	config.SqlitePath = storetest.MemoryDsn()
+	config.Mode, config.MqttBroker = "fog", "memory"
+	config.NotifierUrl = notifierServer.URL
+	srv, err := server.New(ctx, config, slog.New(slog.NewTextHandler(io.Discard, nil)), server.Dependencies{Broker: mqtt.NewMemory()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Start(ctx)
+	c := srv.Controller
+	alice := client.TestToken("alice")
+
+	xml := b.Process(
+		b.Start("start"),
+		b.Service("notify", "notification", b.InText("title", "bell"), b.InText(notification.DeliverWithinInput, "PT1S")),
+		b.ErrorBoundary("lost", "notify", ""),
+		b.End("delivered"), b.End("gong"),
+		b.Flow("start", "notify"), b.Flow("notify", "delivered"), b.Flow("lost", "gong"),
+	)
+	d, err := c.CreateDeployment(ctx, alice, "processes", model.DeploymentInput{Xml: xml})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := c.StartInstance(ctx, alice, "processes", model.StartInstanceInput{DeploymentId: d.Id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for inst.State == model.StateRunning || inst.State == model.StatePending {
+		if time.Now().After(deadline) {
+			t.Fatalf("still %v", inst.State)
+		}
+		time.Sleep(50 * time.Millisecond)
+		if inst, err = c.GetInstance(ctx, alice, "processes", inst.Id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if inst.State != model.StateCompleted {
+		t.Fatalf("the boundary event catches the failure: %v %q", inst.State, inst.EndReason)
+	}
+	page, err := c.ListActivities(ctx, alice, "processes", inst.Id, model.ActivityListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered := map[string]bool{}
+	for _, a := range page.Items {
+		if a.Kind == model.ActivityElementEntered {
+			entered[a.ElementId] = true
+		}
+	}
+	if !entered["lost"] || !entered["gong"] || entered["delivered"] {
+		t.Errorf("the token takes the way of the boundary event: %v", entered)
+	}
+	// the notification is not queued: it does not arrive when the cloud is back
+	if due := dueNotifications(t, srv.Store); len(due) != 0 {
+		t.Errorf("a notification that was not delivered in time is not queued: %v", due)
+	}
 }
