@@ -359,7 +359,10 @@ func New(ctx context.Context, config configuration.Config, logger *slog.Logger, 
 		}
 		describer := events.NewDescriber(repo, cacheTimeout, userToken, imports)
 		if config.AnalyticsPipelineUrl != "" {
-			describer = describer.WithPipelines(events.NewPipelines(config.AnalyticsPipelineUrl))
+			// the old formats name an operator by filter_ids, which may come in the order of the
+			// flow engine (SNRGY-2174)
+			describer = describer.WithPipelines(events.NewPipelines(config.AnalyticsPipelineUrl)).
+				WithSwappedFilterIds(config.SwappedFilterIdHandling == configuration.SwappedFilterIdCorrect, logger)
 		}
 		describer = describer.WithConnectionTopic(config.DeviceLogTopic)
 		if fog {

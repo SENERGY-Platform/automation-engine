@@ -112,6 +112,10 @@ type DeploymentInput struct {
 	UpdateStrategy UpdateStrategy `json:"update_strategy,omitempty"`
 	// set by the engine when a module creates the deployment (NS-08), not through the API
 	ManagedBy string `json:"-"`
+	// set by the engine, not through the API: the elements whose analytics selection came from
+	// filter_ids "<pipeline id>:<operator id>" of a generic event source, which the deploy checks
+	// for swapped parts when it cannot read the pipeline (SNRGY-2174)
+	FilterIdElements []string `json:"-"`
 	// the gateway that runs the deployment; empty runs it in the cloud; fixed after creation (DEP-09)
 	NetworkId string `json:"network_id,omitempty"`
 }

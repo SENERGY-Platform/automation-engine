@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -210,7 +211,9 @@ func oldSelection(criteria model.Criteria, s model.Selection, options []model.Se
 		SelectedDeviceId: ptr(s.DeviceId), SelectedServiceId: ptr(s.ServiceId), SelectedDeviceGroupId: ptr(s.DeviceGroupId), SelectedImportId: ptr(s.ImportId),
 		SelectedPath: oldPath(s.Path)}
 	if s.PipelineId != "" {
-		// the engine derives the topic from the pipeline; it is not part of the selection
+		// the engine derives the topic from the pipeline; it is not part of the selection. The order
+		// is "<pipeline id>:<operator id>"; the pipeline request of analytics-flow-engine has the
+		// opposite one (SNRGY-2174)
 		result.SelectedGenericEventSource = &models.GenericEventSource{FilterType: operatorFilterType, FilterIds: s.PipelineId + ":" + s.OperatorId}
 	}
 	if s.ConnectionDeviceId != "" {
@@ -225,7 +228,9 @@ func oldSelection(criteria model.Criteria, s model.Selection, options []model.Se
 
 // operatorFilterType is the filter_type of a generic event source on the output of an analytics
 // operator, with filter_ids "<pipeline id>:<operator id>", as event-deployment and the flow
-// deploy dialog of the web-ui wrote it
+// deploy dialog of the web-ui wrote it. The pipeline request of analytics-flow-engine names an
+// operator input "<operator id>:<pipeline id>"; deploymentInput marks the elements, so that the
+// deploy checks for a pair in that order (SNRGY-2174).
 const operatorFilterType = "operatorId"
 
 // connectionFilterType is the filter_type of a generic event source on the connection state of a
@@ -255,6 +260,9 @@ func newSelection(s models.Selection) (model.Selection, error) {
 		if !strings.EqualFold(source.FilterType, operatorFilterType) {
 			return model.Selection{}, model.BadRequest("generic event sources are supported only with filter_type %q or %q", operatorFilterType, connectionFilterType)
 		}
+		// "<pipeline id>:<operator id>", not the order of the flow engine; deploymentInput marks
+		// the element for the check of a swapped pair, not here, where the migration of stored
+		// deployments passes as well (SNRGY-2174)
 		pipelineId, operatorId, ok := strings.Cut(source.FilterIds, ":")
 		if !ok || pipelineId == "" || operatorId == "" {
 			return model.Selection{}, model.BadRequest("filter_ids of a generic event source must be <pipeline id>:<operator id>")
@@ -479,7 +487,9 @@ func changed(value string, original string) bool {
 // deploymentInput turns a deployment of the old format into the input of the engine. The deploy
 // dialog may name the model it deployed with model_id and model_version (none or 0 is the
 // newest): the deployment then keeps the reference to its model, so that it can be updated to a
-// newer version, while the BPMN of the dialog stays its content (SNRGY-5180).
+// newer version, while the BPMN of the dialog stays its content (SNRGY-5180). Every selection with
+// a pipeline came from filter_ids here; the deploy checks such a pair for the order of the flow
+// engine when it cannot read the pipeline (SNRGY-2174).
 func (this *Handler) deploymentInput(r *http.Request, old models.Deployment) (model.DeploymentInput, error) {
 	modelId := r.URL.Query().Get("model_id")
 	modelVersion, err := intParam(r, "model_version", 0)
@@ -492,6 +502,11 @@ func (this *Handler) deploymentInput(r *http.Request, old models.Deployment) (mo
 	input, _, err := DeploymentInput(r.Context(), this.c, token(r), processes, old, r.URL.Query().Get("source"))
 	if err != nil {
 		return input, err
+	}
+	for _, id := range slices.Sorted(maps.Keys(input.Selections)) {
+		if input.Selections[id].PipelineId != "" {
+			input.FilterIdElements = append(input.FilterIdElements, id)
+		}
 	}
 	input.ModelId, input.ModelVersion = modelId, modelVersion
 	return input, nil
@@ -636,6 +651,7 @@ func (this *Handler) v3Deployment(r *http.Request, d model.Deployment, options b
 // createDeployment godoc
 //
 //	@Summary		deploy in the format version 3
+//	@Description	A generic event source with filter_type operatorId names the output of an analytics operator with filter_ids "<pipeline id>:<operator id>". The pipeline request of analytics-flow-engine uses the opposite order; a pair in that order is rejected with 400 or, as the engine is configured, swapped back.
 //	@Tags		deprecated-deployment
 //	@Deprecated
 //	@Security	Bearer
@@ -671,6 +687,7 @@ func (this *Handler) createDeployment(w http.ResponseWriter, r *http.Request) {
 // the update strategy is stop
 //
 //	@Summary		replace a deployment; running instances are stopped
+//	@Description	A generic event source with filter_type operatorId names the output of an analytics operator with filter_ids "<pipeline id>:<operator id>". The pipeline request of analytics-flow-engine uses the opposite order; a pair in that order is rejected with 400 or, as the engine is configured, swapped back.
 //	@Tags		deprecated-deployment
 //	@Deprecated
 //	@Security	Bearer

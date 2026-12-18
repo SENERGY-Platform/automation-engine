@@ -419,14 +419,19 @@ func (this *processModules) gatewayFor(ctx context.Context, token string, select
 	return "", nil
 }
 
-// elementInputs reads the selections and overrides per element (TASK-20)
+// elementInputs reads the selections and overrides per element (TASK-20). An element whose
+// selection came from filter_ids is marked, so that the deploy checks the pair for the order of
+// the flow engine when it cannot read the pipeline (SNRGY-2174).
 func (this *deployHandler) elementInputs(task Task, proc *bpmn.Process, deployment *model.DeploymentInput) error {
 	for _, e := range proc.Ordered() {
 		prefix := deployPrefix + e.Id + "."
 		if raw, ok := input(task, prefix+"selection"); ok {
-			selection, err := selectionOf(raw)
+			selection, filterIds, err := selectionOf(raw)
 			if err != nil {
 				return fmt.Errorf("%vselection: %w", prefix, err)
+			}
+			if filterIds {
+				deployment.FilterIdElements = append(deployment.FilterIdElements, e.Id)
 			}
 			deployment.Selections[e.Id] = selection
 		}
@@ -500,8 +505,9 @@ func keepsModel(name string, value string, original string) (bool, error) {
 // or as {"device_connection": <iot option>}, the form the designer writes for the connection
 // state of an iot field: the option names the device in device_selection.device_id; its service,
 // path and characteristic are ignored, as the connection belongs to the device, and a form field
-// whose user picked a value of a service still names the device (SNRGY-5151)
-func selectionOf(raw string) (result model.Selection, err error) {
+// whose user picked a value of a service still names the device (SNRGY-5151). filterIds tells
+// that pipeline and operator came from filter_ids, whose order a caller may check (SNRGY-2174).
+func selectionOf(raw string) (result model.Selection, filterIds bool, err error) {
 	var option struct {
 		PipelineId         string `json:"pipeline_id"`
 		OperatorId         string `json:"operator_id"`
@@ -532,7 +538,7 @@ func selectionOf(raw string) (result model.Selection, err error) {
 		} `json:"generic_event_source"`
 	}
 	if err = json.Unmarshal([]byte(raw), &option); err != nil {
-		return result, err
+		return result, false, err
 	}
 	path := func(p *string, characteristic *string) *model.SelectedPath {
 		if p == nil {
@@ -558,7 +564,7 @@ func selectionOf(raw string) (result model.Selection, err error) {
 		result.Path = path(option.ImportSelection.Path, option.ImportSelection.CharacteristicId)
 	case option.PipelineId != "" || option.OperatorId != "":
 		if option.PipelineId == "" || option.OperatorId == "" {
-			return result, fmt.Errorf("an analytics operator needs pipeline_id and operator_id")
+			return result, false, fmt.Errorf("an analytics operator needs pipeline_id and operator_id")
 		}
 		result.PipelineId, result.OperatorId = option.PipelineId, option.OperatorId
 	case option.ConnectionDeviceId != "":
@@ -566,28 +572,30 @@ func selectionOf(raw string) (result model.Selection, err error) {
 	case option.DeviceConnection != nil:
 		selected := option.DeviceConnection.DeviceSelection
 		if selected == nil || selected.DeviceId == "" {
-			return result, fmt.Errorf("a device connection needs the device of an iot option, device_selection.device_id")
+			return result, false, fmt.Errorf("a device connection needs the device of an iot option, device_selection.device_id")
 		}
 		result.ConnectionDeviceId = selected.DeviceId
 	case option.GenericEventSource != nil:
 		source := option.GenericEventSource
 		if !strings.EqualFold(source.FilterType, "operatorId") {
-			return result, fmt.Errorf("generic event sources are supported only with filter_type operatorId")
+			return result, false, fmt.Errorf("generic event sources are supported only with filter_type operatorId")
 		}
+		// "<pipeline id>:<operator id>"; the pipeline request of analytics-flow-engine has the
+		// opposite order, which the deploy checks for
 		pipelineId, operatorId, ok := strings.Cut(source.FilterIds, ":")
 		if !ok || pipelineId == "" || operatorId == "" {
-			return result, fmt.Errorf("filter_ids of a generic event source must be <pipeline id>:<operator id>")
+			return result, false, fmt.Errorf("filter_ids of a generic event source must be <pipeline id>:<operator id>")
 		}
 		if source.Path != "" {
 			// the old event-worker read the value at the path; the engine hands the whole output
 			// of the operator to the condition, which reads the field it needs
-			return result, fmt.Errorf("a generic event source takes no path; the event is the whole output of the operator")
+			return result, false, fmt.Errorf("a generic event source takes no path; the event is the whole output of the operator")
 		}
-		result.PipelineId, result.OperatorId = pipelineId, operatorId
+		result.PipelineId, result.OperatorId, filterIds = pipelineId, operatorId, true
 	default:
-		return result, fmt.Errorf("no device, device group, import, analytics operator or device connection selected; a device connection is {\"connection_device_id\": ...} or {\"device_connection\": <iot option>}")
+		return result, false, fmt.Errorf("no device, device group, import, analytics operator or device connection selected; a device connection is {\"connection_device_id\": ...} or {\"device_connection\": <iot option>}")
 	}
-	return result, nil
+	return result, filterIds, nil
 }
 
 type startHandler struct {

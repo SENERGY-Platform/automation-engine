@@ -69,6 +69,10 @@ type NodeConfig struct {
 	Value string `json:"value,omitempty"`
 }
 
+// The filter types of the node inputs this module builds. The flow engine also takes operatorId
+// with filterIds "<operator id>:<pipeline id>", the opposite order of a generic event source
+// (SNRGY-2174); the module builds no such input, a port with only a generic event source is left
+// out.
 const (
 	deviceFilterType = "deviceId"
 	importFilterType = "ImportId"

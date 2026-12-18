@@ -27,7 +27,7 @@ import (
 // {"pipeline_id": ..., "operator_id": ...}, as it gets the pipeline id from the analytics module
 // (SNRGY-5113); both are needed.
 func TestSelectionOfAnalyticsOperator(t *testing.T) {
-	selection, err := selectionOf(`{"pipeline_id": "p1", "operator_id": "o1"}`)
+	selection, _, err := selectionOf(`{"pipeline_id": "p1", "operator_id": "o1"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,12 +35,12 @@ func TestSelectionOfAnalyticsOperator(t *testing.T) {
 		t.Fatalf("%+v", selection)
 	}
 	for _, raw := range []string{`{"pipeline_id": "p1"}`, `{"operator_id": "o1"}`} {
-		if _, err = selectionOf(raw); err == nil {
+		if _, _, err = selectionOf(raw); err == nil {
 			t.Errorf("%v is rejected", raw)
 		}
 	}
 	// the iot option of smart-service-module-worker-process
-	selection, err = selectionOf(`{"generic_event_source": {"filter_type": "operatorId", "filter_ids": "p1:o1", "topic": "analytics-stopping"}}`)
+	selection, _, err = selectionOf(`{"generic_event_source": {"filter_type": "operatorId", "filter_ids": "p1:o1", "topic": "analytics-stopping"}}`)
 	if err != nil || selection != (model.Selection{PipelineId: "p1", OperatorId: "o1"}) {
 		t.Errorf("generic event source: %+v %v", selection, err)
 	}
@@ -49,11 +49,11 @@ func TestSelectionOfAnalyticsOperator(t *testing.T) {
 		`{"generic_event_source": {"filter_type": "operatorId", "filter_ids": "p1"}}`,
 		`{"generic_event_source": {"filter_type": "operatorId", "filter_ids": "p1:o1", "path": "analytics.x"}}`,
 	} {
-		if _, err = selectionOf(raw); err == nil {
+		if _, _, err = selectionOf(raw); err == nil {
 			t.Errorf("%v is rejected", raw)
 		}
 	}
-	if selection, err = selectionOf(`{"import_selection": {"id": "i1"}}`); err != nil || selection.ImportId != "i1" {
+	if selection, _, err = selectionOf(`{"import_selection": {"id": "i1"}}`); err != nil || selection.ImportId != "i1" {
 		t.Errorf("the iot option format stays: %+v %v", selection, err)
 	}
 }
@@ -72,7 +72,7 @@ func TestSelectionOfDeviceConnection(t *testing.T) {
 		"iot option, null set": `{"device_connection": {"device_selection": {"device_id": "d1", "service_id": null, "path": null}}}`,
 		"iot option, path":     `{"device_connection": {"device_selection": {"device_id": "d1", "service_id": "s1", "path": "root.value", "characteristic_id": "c"}, "label": "Device 1 / root.value"}}`,
 	} {
-		selection, err := selectionOf(raw)
+		selection, _, err := selectionOf(raw)
 		if err != nil || selection != want {
 			t.Errorf("%v: %+v %v", name, selection, err)
 		}
@@ -83,11 +83,11 @@ func TestSelectionOfDeviceConnection(t *testing.T) {
 		"group":           `{"device_connection": {"device_group_selection": {"id": "g1"}}}`,
 		"empty selection": `{}`,
 	} {
-		if _, err := selectionOf(raw); err == nil {
+		if _, _, err := selectionOf(raw); err == nil {
 			t.Errorf("%v is rejected", name)
 		}
 	}
-	if _, err := selectionOf(`{}`); err == nil || !strings.Contains(err.Error(), "connection_device_id") {
+	if _, _, err := selectionOf(`{}`); err == nil || !strings.Contains(err.Error(), "connection_device_id") {
 		t.Errorf("the error names the new source: %v", err)
 	}
 }

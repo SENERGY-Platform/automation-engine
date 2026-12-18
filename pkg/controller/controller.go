@@ -140,12 +140,15 @@ func (this *Controller) SetPreparation(preparer *prepare.Preparer, access *prepa
 type eventPlan struct {
 	descriptions []model.EventDescription
 	groups       []string
+	// the selections to store: those of the input, with swapped filter_ids corrected (SNRGY-2174)
+	selections map[string]model.Selection
 }
 
 // planSelections validates the deployment input first, so that a malformed selection is
 // reported as such, then checks the rights on the selected devices and derives the event
 // descriptions (DEP-06, DEP-07). Both call other services and run outside any transaction.
 func (this *Controller) planSelections(ctx context.Context, user jwt.Token, ns model.Namespace, input model.DeploymentInput, deployment model.Deployment, version int) (plan eventPlan, err error) {
+	plan.selections = input.Selections
 	if len(input.Selections) == 0 && len(input.Parameters) == 0 {
 		return plan, nil
 	}
@@ -194,7 +197,7 @@ func (this *Controller) planSelections(ctx context.Context, user jwt.Token, ns m
 		// the events of a gateway are read on its broker (FOG-06)
 		describer = describer.Local()
 	}
-	plan.descriptions, plan.groups, err = describer.Describe(ctx, deployment, version, process, input.Selections)
+	plan.descriptions, plan.groups, plan.selections, err = describer.DescribeFilterIds(ctx, deployment, version, process, input.Selections, input.FilterIdElements)
 	return plan, err
 }
 

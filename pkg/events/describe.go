@@ -137,6 +137,13 @@ func (this *httpPipelines) Pipeline(token string, id string) (result Pipeline, e
 	return result, err
 }
 
+// pipelineUnreadable tells an error of Pipelines that means the pipeline does not exist or the
+// token may not read it from one that tells nothing about the pipeline
+func pipelineUnreadable(err error) bool {
+	var status *statusError
+	return errors.As(err, &status) && (status.code == http.StatusNotFound || status.code == http.StatusForbidden)
+}
+
 // Describer derives the event descriptions of a deployment version (DEP-07), following
 // event-deployment v0.2.0: a device group becomes device × matching service, a device without
 // service all its matching services, an import one description with an artificial service.
@@ -149,6 +156,8 @@ type Describer struct {
 	imports Imports
 	// nil: analytics events are rejected at deploy
 	pipelines Pipelines
+	// nil: DescribeFilterIds does not look for swapped filter_ids (SNRGY-2174)
+	swapped *swappedFilterIds
 	// the topic of platform-connector with the connection state of devices; empty: connection
 	// events are rejected at deploy in the cloud (SNRGY-5151)
 	connectionTopic string
@@ -394,9 +403,9 @@ func (this *Describer) analyticsDescription(token string, base model.EventDescri
 		return nil, issue("analytics events are not configured")
 	}
 	pipeline, err := this.pipelines.Pipeline(token, selection.PipelineId)
-	var status *statusError
-	if errors.As(err, &status) && (status.code == http.StatusNotFound || status.code == http.StatusForbidden) {
-		return nil, issue("pipeline %v does not exist or the owner of the deployment may not read it", selection.PipelineId)
+	if pipelineUnreadable(err) {
+		// DescribeFilterIds tells a pair in the order of the flow engine by this error (SNRGY-2174)
+		return nil, &unreadablePipeline{elementId: base.ElementId, err: issue("pipeline %v does not exist or the owner of the deployment may not read it", selection.PipelineId)}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("pipeline %v: %w", selection.PipelineId, err)

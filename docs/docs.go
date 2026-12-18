@@ -282,6 +282,7 @@ const docTemplate = `{
                         "Bearer": []
                     }
                 ],
+                "description": "A generic event source with filter_type operatorId names the output of an analytics operator with filter_ids \"\u003cpipeline id\u003e:\u003coperator id\u003e\". The pipeline request of analytics-flow-engine uses the opposite order; a pair in that order is rejected with 400 or, as the engine is configured, swapped back.",
                 "produces": [
                     "application/json"
                 ],
@@ -410,6 +411,7 @@ const docTemplate = `{
                         "Bearer": []
                     }
                 ],
+                "description": "A generic event source with filter_type operatorId names the output of an analytics operator with filter_ids \"\u003cpipeline id\u003e:\u003coperator id\u003e\". The pipeline request of analytics-flow-engine uses the opposite order; a pair in that order is rejected with 400 or, as the engine is configured, swapped back.",
                 "produces": [
                     "application/json"
                 ],

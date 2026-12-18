@@ -17,6 +17,9 @@
 package configuration
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -244,5 +247,41 @@ func TestValidateAcceptsNetworkInfoUrlOnlyOnAGateway(t *testing.T) {
 	config.Mode, config.MqttBroker = "fog", "tcp://broker:1881"
 	if err := config.validate(); err != nil {
 		t.Errorf("a gateway reads the owner of its network from the cloud proxy: %v", err)
+	}
+}
+
+// swapped filter_ids of a generic event source are rejected unless configured otherwise
+// (SNRGY-2174)
+func TestSwappedFilterIdHandlingDefaultsToReject(t *testing.T) {
+	config, err := Load("")
+	if err != nil || config.SwappedFilterIdHandling != SwappedFilterIdReject {
+		t.Fatalf("%q %v", config.SwappedFilterIdHandling, err)
+	}
+	t.Setenv("SWAPPED_FILTER_ID_HANDLING", "correct")
+	if config, err = Load(""); err != nil || config.SwappedFilterIdHandling != SwappedFilterIdCorrect {
+		t.Fatalf("%q %v", config.SwappedFilterIdHandling, err)
+	}
+}
+
+func TestLoadRejectsAnUnknownSwappedFilterIdHandling(t *testing.T) {
+	t.Setenv("SWAPPED_FILTER_ID_HANDLING", "ignore")
+	if _, err := Load(""); err == nil || !strings.Contains(err.Error(), "swapped_filter_id_handling") {
+		t.Fatalf("expected a start error naming the option: %v", err)
+	}
+}
+
+// an empty value, in the environment or in the file, is the default (SNRGY-2174)
+func TestEmptySwappedFilterIdHandlingIsReject(t *testing.T) {
+	t.Setenv("SWAPPED_FILTER_ID_HANDLING", "")
+	config, err := Load("")
+	if err != nil || config.SwappedFilterIdHandling != SwappedFilterIdReject {
+		t.Fatalf("environment: %q %v", config.SwappedFilterIdHandling, err)
+	}
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err = os.WriteFile(path, []byte(`{"swapped_filter_id_handling": ""}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if config, err = Load(path); err != nil || config.SwappedFilterIdHandling != SwappedFilterIdReject {
+		t.Fatalf("file: %q %v", config.SwappedFilterIdHandling, err)
 	}
 }

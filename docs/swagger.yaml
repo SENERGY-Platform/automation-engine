@@ -3456,6 +3456,11 @@ paths:
       - deprecated-deployment
     post:
       deprecated: true
+      description: A generic event source with filter_type operatorId names the output
+        of an analytics operator with filter_ids "<pipeline id>:<operator id>". The
+        pipeline request of analytics-flow-engine uses the opposite order; a pair
+        in that order is rejected with 400 or, as the engine is configured, swapped
+        back.
       parameters:
       - description: source, e.g. sepl
         in: query
@@ -3571,6 +3576,11 @@ paths:
       - deprecated-deployment
     put:
       deprecated: true
+      description: A generic event source with filter_type operatorId names the output
+        of an analytics operator with filter_ids "<pipeline id>:<operator id>". The
+        pipeline request of analytics-flow-engine uses the opposite order; a pair
+        in that order is rejected with 400 or, as the engine is configured, swapped
+        back.
       parameters:
       - description: deployment id
         in: path

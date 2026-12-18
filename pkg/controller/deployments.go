@@ -185,7 +185,8 @@ func sameAsJson[T any](a, b map[string]T) bool {
 //     given (an empty source keeps the stored one);
 //   - not counted: update_strategy (how a change is applied, not a change), owner and network
 //     id (an update must not change them and is refused if it tries), managed_by (set by the
-//     engine at creation only).
+//     engine at creation only), filter_id_elements (how the selections were given, which are
+//     compared as corrected).
 func unchanged(d model.Deployment, current model.DeploymentVersion, resolved resolvedDeployment, input model.DeploymentInput, handling model.IncidentHandling) bool {
 	return current.Xml == resolved.xml && (strings.TrimSpace(input.Svg) == "" || current.Svg == resolved.svg) && d.Name == resolved.name && d.Description == input.Description &&
 		d.ModelId == resolved.modelId && d.ModelVersion == resolved.modelVersion && current.IncidentHandling == handling &&
@@ -228,6 +229,7 @@ func (this *Controller) createDeployment(ctx context.Context, token string, name
 	if err != nil {
 		return result, err
 	}
+	input.Selections = plan.selections
 	var conversion model.ConversionReport
 	err = this.store.Tx(ctx, func(tx *store.Tx) error {
 		resolved, err := this.resolve(ctx, tx, user, ns, input)
@@ -313,6 +315,9 @@ func (this *Controller) PutDeployment(ctx context.Context, token string, namespa
 		if plan, err = this.planSelections(ctx, user, ns, input, existing, existing.Version+1); err != nil {
 			return result, err
 		}
+		// corrected before the comparison, so that repeating an update with the same swapped
+		// filter_ids changes nothing (SNRGY-2174)
+		input.Selections = plan.selections
 	}
 	created := false
 	var conversion model.ConversionReport

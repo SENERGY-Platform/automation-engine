@@ -198,6 +198,11 @@ type Config struct {
 	// analytics-pipeline, e.g. http://pipeline.analytics:8000: events can wait for the output of an
 	// operator of a pipeline (SNRGY-5113); empty rejects such events at deploy
 	AnalyticsPipelineUrl string `json:"analytics_pipeline_url" env_var:"ANALYTICS_PIPELINE_URL"`
+	// filter_ids "<operator id>:<pipeline id>" of a generic event source, the order of the pipeline
+	// request of analytics-flow-engine instead of "<pipeline id>:<operator id>": reject or correct
+	// (SNRGY-2174); empty is reject. Checked at deploy when analytics_pipeline_url cannot read the
+	// first part as pipeline; without the url not at all.
+	SwappedFilterIdHandling string `json:"swapped_filter_id_handling" env_var:"SWAPPED_FILTER_ID_HANDLING"`
 	// the topic of platform-connector with the connection state of devices (compacted, keyed by
 	// device id), which events of the kind device connection read in the cloud (SNRGY-5151)
 	DeviceLogTopic string `json:"device_log_topic" env_var:"DEVICE_LOG_TOPIC"`
@@ -343,6 +348,7 @@ func Default() Config {
 		WaitForGateway:                 true,
 		WaitForGatewayTimeout:          "10m",
 		WaitForGatewayOnTimeout:        WaitForGatewayContinue,
+		SwappedFilterIdHandling:        SwappedFilterIdReject,
 		ModuleHealthRecheckInterval:    "5m",
 		ResourceCheckCycle:             "1h",
 		WatcherMinInterval:             "1m",
@@ -408,6 +414,10 @@ func Load(path string) (Config, error) {
 	if config.Mode == "fog" && config.StorageBudget == 0 {
 		config.StorageBudget = DefaultGatewayStorageBudget
 	}
+	if config.SwappedFilterIdHandling == "" {
+		// an empty value in the file or the environment is the default
+		config.SwappedFilterIdHandling = SwappedFilterIdReject
+	}
 	return config, config.validate()
 }
 
@@ -415,6 +425,12 @@ func Load(path string) (Config, error) {
 const (
 	WaitForGatewayContinue = "continue"
 	WaitForGatewayFail     = "fail"
+)
+
+// What a deployment does with swapped filter_ids of a generic event source (SNRGY-2174).
+const (
+	SwappedFilterIdReject  = "reject"
+	SwappedFilterIdCorrect = "correct"
 )
 
 // DefaultGatewayStorageBudget bounds the database on a gateway unless storage_budget is set;
@@ -429,6 +445,9 @@ func (this Config) validate() error {
 	}
 	if this.WaitForGatewayOnTimeout != WaitForGatewayContinue && this.WaitForGatewayOnTimeout != WaitForGatewayFail {
 		return fmt.Errorf("wait_for_gateway_on_timeout must be %q or %q, not %q", WaitForGatewayContinue, WaitForGatewayFail, this.WaitForGatewayOnTimeout)
+	}
+	if this.SwappedFilterIdHandling != SwappedFilterIdReject && this.SwappedFilterIdHandling != SwappedFilterIdCorrect {
+		return fmt.Errorf("swapped_filter_id_handling must be %q or %q, not %q", SwappedFilterIdReject, SwappedFilterIdCorrect, this.SwappedFilterIdHandling)
 	}
 	if Duration(this.WaitForGatewayTimeout) <= 0 {
 		return fmt.Errorf("wait_for_gateway_timeout must be positive")
