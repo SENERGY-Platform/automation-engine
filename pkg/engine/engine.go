@@ -198,6 +198,7 @@ func New(s *store.Store, config Config, namespaces Namespaces, logger *slog.Logg
 		wake:       make(chan struct{}, 1),
 	}
 	result.SetClock(func() time.Time { return time.Now().UTC() })
+	sandbox.Now = result.now
 	return result
 }
 
@@ -250,7 +251,8 @@ func (this *Engine) Now() time.Time {
 	return this.now()
 }
 
-// SetClock replaces the time source; for tests. It may be called while the engine runs.
+// SetClock replaces the time source of the engine and of Date in its scripts; for tests. It may be
+// called while the engine runs.
 func (this *Engine) SetClock(now func() time.Time) {
 	this.clock.Store(&now)
 }

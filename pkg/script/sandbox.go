@@ -43,6 +43,8 @@ type Sandbox struct {
 	MaxCallStack   int
 	// scripts that ended the engine; nil blocks nothing (EXPR-03)
 	Blocklist *Blocklist
+	// time source of Date in scripts; nil is time.Now
+	Now func() time.Time
 }
 
 func NewSandbox() *Sandbox {
@@ -144,6 +146,9 @@ func (this *Sandbox) Run(src string, variables map[string]any) (result Result, e
 		return Result{}, &Error{Err: err}
 	}
 	vm := NewRuntime()
+	if this.Now != nil {
+		vm.SetTimeSource(this.Now)
+	}
 	vm.SetFieldNameMapper(goja.TagFieldNameMapper("json", true))
 	if this.MaxCallStack > 0 {
 		vm.SetMaxCallStackSize(this.MaxCallStack)

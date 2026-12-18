@@ -160,3 +160,18 @@ func TestIntermediateTimerOfASecondWithoutMinimum(t *testing.T) {
 		h.expectState(inst.Id, model.StateCompleted)
 	})
 }
+
+func TestScriptsReadTheClockOfTheEngine(t *testing.T) {
+	run(t, func(t *testing.T, h *harness) {
+		d := h.deploy(b.Process(
+			b.Start("start"), b.Script("before", "before", "new Date().toISOString()"),
+			b.CatchTimer("wait", "timeDuration", "PT1H"),
+			b.Script("after", "after", "Date.now()"), b.End("end"),
+			b.Flow("start", "before"), b.Flow("before", "wait"), b.Flow("wait", "after"), b.Flow("after", "end"),
+		))
+		inst := h.start(d, nil)
+		h.advance(time.Hour)
+		h.expectState(inst.Id, model.StateCompleted)
+		h.expectVars(inst.Id, map[string]any{"before": "2026-10-12T10:30:00.000Z", "after": float64(time.Date(2026, 10, 12, 11, 30, 0, 0, time.UTC).UnixMilli())})
+	})
+}
