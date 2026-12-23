@@ -123,6 +123,8 @@ type Controller struct {
 	adminToken auth.TokenSource
 	// usable flags of release lists, computed in the background past the request (SMS-08)
 	usable usableFlags
+	// the dependency lists of deployment versions; nil without (DEP-13)
+	dependencies *dependencySource
 }
 
 // SetIo enables the process-io API (IO-02).

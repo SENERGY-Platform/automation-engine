@@ -526,9 +526,11 @@ func TestAManagedProcessStaysHealthyAfterAModelUpdate(t *testing.T) {
 func TestProcessModulesStayInTheReferencedNamespaces(t *testing.T) {
 	srv := newServer(t, func(*configuration.Config) {})
 	c := srv.Controller
+	// a model that exists: a smart service whose model is gone is defective and starts nothing (DEP-14)
+	m := processModel(t, srv)
 	d, err := c.CreateDeployment(ctx, alice, "smart-services", model.DeploymentInput{Xml: b.Process(
 		b.Start("start"),
-		b.Service("deploy", "process_deployment", b.InText("process_deployment.process_model_id", "m"), b.InText("process_deployment.namespace", "smart-services")),
+		b.Service("deploy", "process_deployment", b.InText("process_deployment.process_model_id", m.Id), b.InText("process_deployment.namespace", "smart-services")),
 		b.End("end"), b.Flow("start", "deploy"), b.Flow("deploy", "end"),
 	)})
 	if err != nil {

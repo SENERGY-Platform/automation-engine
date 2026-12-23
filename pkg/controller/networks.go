@@ -253,6 +253,8 @@ func (this *Controller) desireDeployment(tx *store.Tx, d model.Deployment) error
 	if err != nil {
 		return err
 	}
+	// the mark of a defective deployment stays in the cloud, a gateway does not know it (DEP-14)
+	d.DefectiveSince, d.Defects = nil, nil
 	return this.networks.Desire(tx, d.NetworkId, fogsync.Resource{Kind: fogsync.ResourceDeployment, Id: d.Id,
 		Deployment: &fogsync.DeploymentSpec{Deployment: d, Version: version, Descriptions: descriptions, Groups: groups}})
 }

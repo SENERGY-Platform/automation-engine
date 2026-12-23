@@ -144,6 +144,22 @@ type Runtime struct {
 	resources Resources
 	// nil while off; see SetCrashBrake
 	brake *crashbrake.Brake
+	// nil without dependency lists; see SetDependencies
+	dependencies Dependencies
+	// the cycle of RunResourceChecks; two observations of a resource gone count as such only
+	// half a cycle apart, 0 when the checks run only on call
+	resourceCycle time.Duration
+}
+
+// Dependencies takes the result of the resource check into the dependency lists (DEP-14): the
+// resources a check confirmed gone and those it saw there.
+type Dependencies interface {
+	ResourcesChecked(ctx context.Context, deploymentId string, version int, gone []model.ChangedResource, present []model.ChangedResource) error
+}
+
+// SetDependencies lets the resource check mark resources that are gone in the dependency lists.
+func (this *Runtime) SetDependencies(dependencies Dependencies) {
+	this.dependencies = dependencies
 }
 
 // SetCrashBrake records the pre- and postscripts of module tasks as running in the brake (EXPR-03).

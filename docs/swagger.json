@@ -6820,6 +6820,65 @@
                 }
             }
         },
+        "/namespaces/{ns}/deployments/{id}/dependencies": {
+            "get": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "The entries come from the selection of each element (source selection), the model (model) and the ids module tasks name literally (task); the devices of a device group that the owner may use are its members. A direct entry with defect is not usable: device or device group deleted, a device group without a device the owner may use, a resource of a module task gone. While the current version has one, the deployment is defective (defective_since, defects): starts are refused (409), schedules, timer and message starts are skipped. The running instances of a version end with an incident when an entry of it becomes defective. A repaired entry lifts the mark; ended instances stay ended. A deployment of a gateway shows the mark, but the gateway does not know it. Needs the right to read the deployment.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "deployments"
+                ],
+                "summary": "what a version of a deployment depends on",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "namespace",
+                        "name": "ns",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "deployment id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "version, default the current",
+                        "name": "version",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/model.DependencyTree"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/model.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/model.Error"
+                        }
+                    }
+                }
+            }
+        },
         "/namespaces/{ns}/deployments/{id}/disabled": {
             "put": {
                 "security": [
@@ -12189,6 +12248,93 @@
                 "value": {}
             }
         },
+        "model.Defect": {
+            "type": "object",
+            "properties": {
+                "element_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "id": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "reason": {
+                    "description": "deleted, no_usable_member or empty",
+                    "type": "string"
+                },
+                "since": {
+                    "type": "string"
+                }
+            }
+        },
+        "model.Dependency": {
+            "type": "object",
+            "properties": {
+                "defect": {
+                    "description": "empty while the entry is usable; deleted, no_usable_member or empty for a direct entry,\nno_access or deleted for a member of a device group, which alone makes no deployment\ndefective",
+                    "type": "string"
+                },
+                "defect_since": {
+                    "type": "string"
+                },
+                "element_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "id": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "members": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/model.Dependency"
+                    }
+                },
+                "name": {
+                    "type": "string"
+                },
+                "resource_id": {
+                    "type": "string"
+                },
+                "source": {
+                    "description": "selection, model or task",
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "model.DependencyTree": {
+            "type": "object",
+            "properties": {
+                "dependencies": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/model.Dependency"
+                    }
+                },
+                "deployment_id": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
         "model.Dependent": {
             "type": "object",
             "properties": {
@@ -12222,6 +12368,17 @@
                 },
                 "created_at": {
                     "type": "string"
+                },
+                "defective_since": {
+                    "description": "since when the current version misses something it depends on; starts are refused until it\nis repaired, running instances are not stopped by it (DEP-14)",
+                    "type": "string"
+                },
+                "defects": {
+                    "description": "what the current version misses; filled on reads of the native API, not stored (DEP-14)",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/model.Defect"
+                    }
                 },
                 "description": {
                     "type": "string"

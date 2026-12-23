@@ -1056,6 +1056,67 @@ definitions:
         type: string
       value: {}
     type: object
+  model.Defect:
+    properties:
+      element_ids:
+        items:
+          type: string
+        type: array
+      id:
+        type: string
+      kind:
+        type: string
+      name:
+        type: string
+      reason:
+        description: deleted, no_usable_member or empty
+        type: string
+      since:
+        type: string
+    type: object
+  model.Dependency:
+    properties:
+      defect:
+        description: |-
+          empty while the entry is usable; deleted, no_usable_member or empty for a direct entry,
+          no_access or deleted for a member of a device group, which alone makes no deployment
+          defective
+        type: string
+      defect_since:
+        type: string
+      element_ids:
+        items:
+          type: string
+        type: array
+      id:
+        type: string
+      kind:
+        type: string
+      members:
+        items:
+          $ref: '#/definitions/model.Dependency'
+        type: array
+      name:
+        type: string
+      resource_id:
+        type: string
+      source:
+        description: selection, model or task
+        type: string
+      updated_at:
+        type: string
+    type: object
+  model.DependencyTree:
+    properties:
+      dependencies:
+        items:
+          $ref: '#/definitions/model.Dependency'
+        type: array
+      deployment_id:
+        type: string
+      version:
+        type: integer
+    type: object
   model.Dependent:
     properties:
       id:
@@ -1079,6 +1140,17 @@ definitions:
           only in its answer, not stored; the version holds the converted BPMN (MIG-04)
       created_at:
         type: string
+      defective_since:
+        description: |-
+          since when the current version misses something it depends on; starts are refused until it
+          is repaired, running instances are not stopped by it (DEP-14)
+        type: string
+      defects:
+        description: what the current version misses; filled on reads of the native
+          API, not stored (DEP-14)
+        items:
+          $ref: '#/definitions/model.Defect'
+        type: array
       description:
         type: string
       disabled:
@@ -7744,6 +7816,54 @@ paths:
       security:
       - Bearer: []
       summary: create a deployment with this id or update it
+      tags:
+      - deployments
+  /namespaces/{ns}/deployments/{id}/dependencies:
+    get:
+      description: 'The entries come from the selection of each element (source selection),
+        the model (model) and the ids module tasks name literally (task); the devices
+        of a device group that the owner may use are its members. A direct entry with
+        defect is not usable: device or device group deleted, a device group without
+        a device the owner may use, a resource of a module task gone. While the current
+        version has one, the deployment is defective (defective_since, defects): starts
+        are refused (409), schedules, timer and message starts are skipped. The running
+        instances of a version end with an incident when an entry of it becomes defective.
+        A repaired entry lifts the mark; ended instances stay ended. A deployment
+        of a gateway shows the mark, but the gateway does not know it. Needs the right
+        to read the deployment.'
+      parameters:
+      - description: namespace
+        in: path
+        name: ns
+        required: true
+        type: string
+      - description: deployment id
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: version, default the current
+        in: query
+        name: version
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/model.DependencyTree'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/model.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/model.Error'
+      security:
+      - Bearer: []
+      summary: what a version of a deployment depends on
       tags:
       - deployments
   /namespaces/{ns}/deployments/{id}/disabled:

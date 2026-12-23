@@ -37,7 +37,7 @@ func (this *runner) handleIncident(message string) error {
 	if err != nil {
 		return err
 	}
-	if handling.Restart {
+	if handling.Restart && !this.noRestart {
 		n, err := this.tx.ConsecutiveIncidentRuns(this.inst.Id)
 		if err != nil {
 			return err
@@ -51,7 +51,7 @@ func (this *runner) handleIncident(message string) error {
 	}
 	if handling.Notify && this.inst.Owner != "" {
 		text := message
-		if handling.Restart {
+		if handling.Restart && !this.noRestart {
 			text += "\n\nprocess will be restarted"
 		}
 		return this.e.queueNotification(this.tx, this.inst.Owner, this.inst.Namespace, "Process-Incident in "+this.inst.DeploymentName, text)

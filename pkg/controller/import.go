@@ -61,7 +61,9 @@ func (this *Controller) ImportNetwork(ctx context.Context, token string, network
 	if err != nil {
 		return result, model.Unavailable("device-repository: owner of network %v: %v", networkId, err)
 	}
+	var imported []model.Deployment
 	err = this.store.Tx(ctx, func(tx *store.Tx) error {
+		imported = nil
 		result = model.NetworkImport{NetworkId: networkId, Owner: owner, DryRun: options.DryRun, Deployments: []model.ImportedDeployment{}, Models: []model.ImportedModel{}}
 		now := time.Now().UTC()
 		var created []model.ExportedDeployment
@@ -73,6 +75,7 @@ func (this *Controller) ImportNetwork(ctx context.Context, token string, network
 			result.Deployments = append(result.Deployments, report)
 			if report.Status == model.ImportCreated {
 				created = append(created, entry)
+				imported = append(imported, entry.Deployment)
 			}
 		}
 		if result.Models, err = importModels(tx, owner, created, now); err != nil {
@@ -96,6 +99,15 @@ func (this *Controller) ImportNetwork(ctx context.Context, token string, network
 		this.networks.Wake()
 		// otherwise the gateway learns the position with its next status; the import stands
 		_ = this.networks.RequestChanges(ctx, networkId)
+	}
+	if err == nil {
+		// the versions are written as the export has them; their lists follow, their device
+		// groups are queued for a read, a failure is filled at the next start (DEP-13)
+		for _, d := range imported {
+			if err := this.RefreshDependencies(ctx, d.Id, d.Version); err != nil && this.dependencies != nil {
+				this.dependencies.logger.WarnContext(ctx, "dependency list of an imported deployment not written, filled at the next start", "deployment_id", d.Id, "error", err)
+			}
+		}
 	}
 	return result, err
 }

@@ -29,6 +29,7 @@ import (
 	"github.com/SENERGY-Platform/models/go/models"
 
 	"github.com/SENERGY-Platform/automation-engine/pkg/commons"
+	"github.com/SENERGY-Platform/automation-engine/pkg/engine"
 	devicerepository "github.com/SENERGY-Platform/device-repository/v3/lib/client"
 	devicerepomodel "github.com/SENERGY-Platform/device-repository/v3/lib/model"
 )
@@ -39,7 +40,8 @@ type child struct {
 }
 
 // subtasks expands a device group to device × matching service and a device without service
-// to its matching services; ids are <job>_<device index>_<service index> (TASK-06)
+// to its matching services; ids are <job>_<device index>_<service index> (TASK-06). A group
+// without a device the owner may use, or whose devices have no matching service, fails the task.
 func (this *Type) subtasks(ctx context.Context, token string, command Command, jobId string) ([]child, error) {
 	var result []child
 	switch {
@@ -48,12 +50,19 @@ func (this *Type) subtasks(ctx context.Context, token string, command Command, j
 		if err != nil {
 			return nil, fmt.Errorf("unable to load device group %v: %w", command.DeviceGroupId, err)
 		}
+		if len(group.DeviceIds) == 0 {
+			// the command would complete without a target; a retry finds the same group (SNRGY-5235)
+			return nil, &engine.PermanentError{Message: fmt.Sprintf("device group %v has no device the owner may use; the command has no target", command.DeviceGroupId)}
+		}
 		for i, deviceId := range group.DeviceIds {
 			children, err := this.serviceChildren(ctx, token, command, jobId, i, deviceId)
 			if err != nil {
 				return nil, err
 			}
 			result = append(result, children...)
+		}
+		if len(result) == 0 {
+			return nil, &engine.PermanentError{Message: fmt.Sprintf("device group %v has no device with a service for the function; the command has no target", command.DeviceGroupId)}
 		}
 	case command.DeviceId != "" && command.ServiceId == "":
 		children, err := this.serviceChildren(ctx, token, command, jobId, 0, command.DeviceId)

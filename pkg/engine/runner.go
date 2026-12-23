@@ -52,6 +52,9 @@ type runner struct {
 	halted bool
 	// a job or timer has been created; the scheduler is woken after commit
 	scheduled bool
+	// an incident of this run schedules no restart, whatever the incident handling says, e.g. one
+	// that ends the run because a dependency is not usable any more (DEP-14)
+	noRestart bool
 	// the goroutine of the transaction for the crash brake, zero until the first script
 	goroutine uint64
 }

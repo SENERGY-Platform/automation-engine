@@ -135,6 +135,12 @@ type Config struct {
 	// a finding
 	ModuleHealthCheckInterval   string `json:"module_health_check_interval" env_var:"MODULE_HEALTH_CHECK_INTERVAL"`
 	ModuleHealthRecheckInterval string `json:"module_health_recheck_interval" env_var:"MODULE_HEALTH_RECHECK_INTERVAL"`
+	// dependency lists of deployment versions (DEP-13, DEP-14): a device group or device is read
+	// this long after the last message about it, so that a burst of messages is one read
+	DependencyRefreshDelay string `json:"dependency_refresh_delay" env_var:"DEPENDENCY_REFRESH_DELAY"`
+	// a 404 counts as deleted only when a read at least this much later still has it, and
+	// defective entries are read again in this interval
+	DependencyRecheckInterval string `json:"dependency_recheck_interval" env_var:"DEPENDENCY_RECHECK_INTERVAL"`
 	// process_deployment and process_deployment_start of a process on a gateway complete once the
 	// gateway has acknowledged the deployment or the start, so that the user can work with it
 	// (SNRGY-5158): whether they wait unless the task input <type>.wait_for_gateway says otherwise,
@@ -351,6 +357,8 @@ func Default() Config {
 		SwappedFilterIdHandling:        SwappedFilterIdReject,
 		ModuleHealthRecheckInterval:    "5m",
 		ResourceCheckCycle:             "1h",
+		DependencyRefreshDelay:         "2s",
+		DependencyRecheckInterval:      "10m",
 		WatcherMinInterval:             "1m",
 		WatcherDefaultInterval:         "1h",
 		WatcherDeviceGroupRecheck:      "24h",

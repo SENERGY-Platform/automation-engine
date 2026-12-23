@@ -23,6 +23,16 @@ const (
 	ResourceKindImportTypes   = "import-types"
 )
 
+// further kinds of resources a deployment version depends on (SNRGY-5235); the resource check
+// of SMS-15 does not know them
+const (
+	ResourceKindDevices      = "devices"
+	ResourceKindDeviceGroups = "device-groups"
+	ResourceKindImports      = "imports"
+	ResourceKindPipelines    = "pipelines"
+	ResourceKindDeployments  = "deployments"
+)
+
 // UsedResources are the process models, flows and import types the module tasks of a process
 // name literally: process_deployment, analytics and import (SMS-15).
 type UsedResources struct {

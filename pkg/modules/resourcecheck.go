@@ -49,6 +49,7 @@ func (this *Runtime) RunResourceChecks(ctx context.Context, cycle time.Duration)
 	if cycle <= 0 {
 		return
 	}
+	this.resourceCycle = cycle
 	ticker := time.NewTicker(cycle)
 	defer ticker.Stop()
 	for {
@@ -161,10 +162,16 @@ func (this *Runtime) checkVersion(ctx context.Context, v versionToCheck) error {
 		}
 		changed = append(changed, model.ChangedResource{Kind: kind, Id: id, Reason: reason, At: at})
 	}
+	// what this check observed itself, gone or there, by kind and id; a kept result is no
+	// observation
+	seen := map[string]bool{}
 	var errs []error
 	for _, id := range v.used.ProcessModels {
 		var m model.Model
 		err := this.store.Tx(ctx, func(tx *store.Tx) (err error) { m, err = tx.GetModel(id, false); return err })
+		if err == nil || errors.Is(err, model.ErrNotFound) {
+			seen[model.ChangedProcessModel+"|"+id] = err != nil
+		}
 		switch {
 		case errors.Is(err, model.ErrNotFound):
 			mark(model.ChangedProcessModel, id, reasonGone, now)
@@ -186,6 +193,9 @@ func (this *Runtime) checkVersion(ctx context.Context, v versionToCheck) error {
 				continue
 			}
 			o, err := this.observe(ctx, kind, base, id, v.deployment.Owner)
+			if err == nil {
+				seen[kind+"|"+id] = o.gone
+			}
 			switch {
 			case err != nil:
 				keep(kind, id)
@@ -207,13 +217,42 @@ func (this *Runtime) checkVersion(ctx context.Context, v versionToCheck) error {
 	slices.SortFunc(changed, func(a, b model.ChangedResource) int {
 		return strings.Compare(a.Kind+"|"+a.Id, b.Kind+"|"+b.Id)
 	})
-	if slices.Equal(changed, v.previous.Changed) && maps.Equal(hashes, v.previous.Hashes) && !v.previous.CheckedAt.IsZero() {
-		return errors.Join(errs...)
+	if !slices.Equal(changed, v.previous.Changed) || !maps.Equal(hashes, v.previous.Hashes) || v.previous.CheckedAt.IsZero() {
+		errs = append(errs, this.store.Tx(ctx, func(tx *store.Tx) error {
+			return tx.SetResourceCheck(store.ResourceCheck{DeploymentId: v.deployment.Id, Version: v.version, Changed: changed, Hashes: hashes, CheckedAt: this.now()})
+		}))
 	}
-	err := this.store.Tx(ctx, func(tx *store.Tx) error {
-		return tx.SetResourceCheck(store.ResourceCheck{DeploymentId: v.deployment.Id, Version: v.version, Changed: changed, Hashes: hashes, CheckedAt: this.now()})
-	})
-	return errors.Join(append(errs, err)...)
+	if this.dependencies != nil {
+		// also when nothing changed, so that a failure of an earlier cycle is caught up; it writes
+		// only what differs
+		gone, present := confirmedGone(seen, previous, now, this.resourceCycle)
+		errs = append(errs, this.dependencies.ResourcesChecked(ctx, v.deployment.Id, v.version, gone, present))
+	}
+	return errors.Join(errs...)
+}
+
+// confirmedGone sorts what a check observed for the dependency lists (DEP-14): gone are the
+// resources this check saw gone that an earlier check saw gone as well, at least half a cycle
+// before, so that two replicas checking moments apart are not two observations; present are
+// those it saw there. What a check could not observe, e.g. after a 5xx or a 403 of the
+// repository, is in neither: it neither confirms nor clears an earlier result.
+func confirmedGone(seen map[string]bool, previous map[string]model.ChangedResource, now int64, cycle time.Duration) (gone []model.ChangedResource, present []model.ChangedResource) {
+	keys := make([]string, 0, len(seen))
+	for key := range seen {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		kind, id, _ := strings.Cut(key, "|")
+		if !seen[key] {
+			present = append(present, model.ChangedResource{Kind: kind, Id: id})
+			continue
+		}
+		if p, ok := previous[key]; ok && p.Reason == reasonGone && now-p.At >= int64((cycle/2).Seconds()) {
+			gone = append(gone, p)
+		}
+	}
+	return gone, present
 }
 
 // observe reads a flow or an import type with the token of the owner. The repositories check

@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -293,5 +294,45 @@ func TestParallelGroupRetryResendsOnlyTheDevicesWithoutAnswer(t *testing.T) {
 	e.expectState(inst.Id, model.StateCompleted)
 	if out := e.variable(inst.Id, "out"); !reflect.DeepEqual(out, []any{0.0, 2.0, 3.0, 4.0}) {
 		t.Fatalf("results of all answering devices in device order: %#v", out)
+	}
+}
+
+// A command to a device group that has no device the owner may use fails the task with an
+// incident instead of completing without a target (SNRGY-5235); a group with devices is
+// commanded as before.
+func TestACommandToAnEmptyDeviceGroupFailsTheTask(t *testing.T) {
+	for _, strategy := range []string{Optimistic, Pessimistic} {
+		t.Run(strategy, func(t *testing.T) {
+			e := newEnv(t, Parallel)
+			e.use(repoWith([]string{}, nil), aspectTree(), fakeMarshaller{}, Parallel)
+			inst := e.start(e.deploy(process(strategy, payload(measuring, map[string]any{"device_group_id": "g"}), ""), nil))
+			ended := e.expectState(inst.Id, model.StateIncident)
+			if !strings.Contains(ended.EndReason, "device group g has no device the owner may use") {
+				t.Fatalf("the incident names the empty group: %v", ended.EndReason)
+			}
+			if sent := e.producer.messages(); len(sent) != 0 {
+				t.Fatalf("nothing is sent: %v", sent)
+			}
+		})
+	}
+}
+
+// A command to a device group whose devices have no service for the function fails the task as
+// well (SNRGY-5235): it would complete without a target.
+func TestACommandToADeviceGroupWithoutMatchingServiceFailsTheTask(t *testing.T) {
+	for _, strategy := range []string{Optimistic, Pessimistic} {
+		t.Run(strategy, func(t *testing.T) {
+			e := newEnv(t, Parallel)
+			other := serviceWith("s_other", models.REQUEST, true, variable("v", measuring+"-other", "air"))
+			e.use(repoWith([]string{"d1", "d2"}, map[string][]models.Service{"d1": {other}, "d2": {other}}), aspectTree(), fakeMarshaller{}, Parallel)
+			inst := e.start(e.deploy(process(strategy, payload(measuring, map[string]any{"device_group_id": "g"}), ""), nil))
+			ended := e.expectState(inst.Id, model.StateIncident)
+			if !strings.Contains(ended.EndReason, "device group g has no device with a service") {
+				t.Fatalf("the incident names the group: %v", ended.EndReason)
+			}
+			if sent := e.producer.messages(); len(sent) != 0 {
+				t.Fatalf("nothing is sent: %v", sent)
+			}
+		})
 	}
 }

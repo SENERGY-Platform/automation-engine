@@ -230,6 +230,8 @@ func (this *Controller) createDeployment(ctx context.Context, token string, name
 		return result, err
 	}
 	input.Selections = plan.selections
+	// read outside the transaction, as the descriptions (DEP-13)
+	groups := this.readGroups(ctx, deploymentOwner, input.Selections)
 	var conversion model.ConversionReport
 	err = this.store.Tx(ctx, func(tx *store.Tx) error {
 		resolved, err := this.resolve(ctx, tx, user, ns, input)
@@ -260,6 +262,12 @@ func (this *Controller) createDeployment(ctx context.Context, token string, name
 			if err = tx.ReplaceEventDescriptions(id, 1, plan.descriptions, plan.groups, now); err != nil {
 				return err
 			}
+		}
+		if err = this.writeDependencies(tx, result, 1, groups, false, now); err != nil {
+			return err
+		}
+		if result.DefectiveSince, err = defectiveSince(tx, id); err != nil {
+			return err
 		}
 		if result.NetworkId != "" {
 			// runs on the gateway, not here
@@ -318,6 +326,10 @@ func (this *Controller) PutDeployment(ctx context.Context, token string, namespa
 		// corrected before the comparison, so that repeating an update with the same swapped
 		// filter_ids changes nothing (SNRGY-2174)
 		input.Selections = plan.selections
+	}
+	var groups map[string]groupRead
+	if err == nil && existing.Namespace == namespace {
+		groups = this.readGroups(ctx, existing.Owner, input.Selections)
 	}
 	created := false
 	var conversion model.ConversionReport
@@ -388,6 +400,13 @@ func (this *Controller) PutDeployment(ctx context.Context, token string, namespa
 			plan.descriptions[i].Version = result.Version
 		}
 		if err = tx.ReplaceEventDescriptions(id, result.Version, plan.descriptions, plan.groups, now); err != nil {
+			return err
+		}
+		// before the update is applied, so that restarts see the mark of the new version (DEP-14)
+		if err = this.writeDependencies(tx, result, result.Version, groups, false, now); err != nil {
+			return err
+		}
+		if result.DefectiveSince, err = defectiveSince(tx, id); err != nil {
 			return err
 		}
 		if result.NetworkId != "" {
@@ -575,6 +594,9 @@ func (this *Controller) GetDeployment(ctx context.Context, token string, namespa
 		if err = withLatestModelVersions(tx, deployments); err != nil {
 			return err
 		}
+		if err = withDefects(tx, deployments); err != nil {
+			return err
+		}
 		result = deployments[0]
 		return nil
 	})
@@ -618,7 +640,10 @@ func (this *Controller) ListDeployments(ctx context.Context, token string, names
 		if result, err = tx.ListDeployments(namespace, options, access); err != nil {
 			return err
 		}
-		return withLatestModelVersions(tx, result.Items)
+		if err = withLatestModelVersions(tx, result.Items); err != nil {
+			return err
+		}
+		return withDefects(tx, result.Items)
 	})
 	return result, err
 }

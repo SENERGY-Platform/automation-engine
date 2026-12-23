@@ -59,7 +59,12 @@ type Deployment struct {
 	// the gateway that runs the deployment; empty runs it in the cloud (DEP-09)
 	NetworkId string `json:"network_id,omitempty"`
 	// switched off: nothing starts, nothing runs; updates keep it (DEP-12)
-	Disabled  bool      `json:"disabled,omitempty"`
+	Disabled bool `json:"disabled,omitempty"`
+	// since when the current version misses something it depends on; starts are refused until it
+	// is repaired, running instances are not stopped by it (DEP-14)
+	DefectiveSince *time.Time `json:"defective_since,omitempty"`
+	// what the current version misses; filled on reads of the native API, not stored (DEP-14)
+	Defects   []Defect  `json:"defects,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 	// what this create or update converted from the format of Camunda 7 or the old designer;

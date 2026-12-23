@@ -370,6 +370,14 @@ func New(ctx context.Context, config configuration.Config, logger *slog.Logger, 
 		}
 		c.SetDescriber(describer)
 	}
+	if !fog {
+		// a gateway does not know the mark of a defective deployment; the cloud keeps the lists of
+		// the deployments of gateways as well (DEP-13). repo is not wrapped with WithCache: a
+		// change of a group has to be seen at once.
+		c.SetDependencies(repo, userToken, adminToken, controller.DependencySettings{
+			Delay: configuration.Duration(config.DependencyRefreshDelay), Recheck: configuration.Duration(config.DependencyRecheckInterval)}, logger)
+		runtime.SetDependencies(c)
+	}
 	if service != nil && config.PermissionsKafkaTopic != "" && config.KafkaUrl != "" {
 		service.PublishTo(config.PermissionsKafkaTopic)
 	}
@@ -605,12 +613,15 @@ func (this *Server) startKafka(ctx context.Context) error {
 	return invalidator.StartKnownCacheInvalidators(ctx, all, invalidator.KnownTopics{DeviceTopic: this.config.DeviceTopic, DeviceGroupTopic: this.config.DeviceGroupTopic}, nil)
 }
 
-// HandleDeviceGroupMessage reacts to a device group that device-repository wrote or deleted: the
-// event descriptions of deployments that select it change (DEP-08), and the watches of the
-// group are checked (SNRGY-5132). An error repeats the message.
+// HandleDeviceGroupMessage reacts to a device group that device-repository wrote or deleted or
+// whose rights permissions-v2 changed: the event descriptions of deployments that select it change
+// (DEP-08), the watches of the group are checked (SNRGY-5132), and a read of the group for the
+// dependency lists is queued, a DELETE marks their entries at once (DEP-13, DEP-14). An error
+// repeats the message.
 func (this *Server) HandleDeviceGroupMessage(ctx context.Context, delivery []byte) error {
 	var msg struct {
-		Id string `json:"id"`
+		Command string `json:"command"`
+		Id      string `json:"id"`
 	}
 	if json.Unmarshal(delivery, &msg) != nil || msg.Id == "" {
 		return nil
@@ -619,21 +630,33 @@ func (this *Server) HandleDeviceGroupMessage(ctx context.Context, delivery []byt
 	if err := this.Modules.DeviceGroupChanged(ctx, msg.Id); err != nil {
 		return err
 	}
+	// only the database: the read is done by the queue, not here
+	if err := this.Controller.DeviceGroupAnnounced(ctx, msg.Command, msg.Id); err != nil {
+		return err
+	}
 	return this.Controller.RecomputeDeviceGroup(ctx, msg.Id)
 }
 
 // HandleDeviceMessage reacts to a device that device-repository deleted: the watches of the
 // device groups it was in are checked, since the groups keep it without an announcement of
-// their own (SNRGY-5132). An error repeats the message.
+// their own (SNRGY-5132), and its direct entries in dependency lists become defective. A DELETE
+// and changed rights, which permissions-v2 publishes, queue a look for the groups that contain
+// the device; whether a directly selected device is still usable after RIGHTS is left to
+// SNRGY-3936 (DEP-13, DEP-14). An error repeats the message.
 func (this *Server) HandleDeviceMessage(ctx context.Context, delivery []byte) error {
 	var msg struct {
 		Command string `json:"command"`
 		Id      string `json:"id"`
 	}
-	if json.Unmarshal(delivery, &msg) != nil || msg.Command != "DELETE" || msg.Id == "" {
+	if json.Unmarshal(delivery, &msg) != nil || msg.Id == "" {
 		return nil
 	}
-	return this.Modules.DeviceDeleted(ctx, msg.Id)
+	if msg.Command == "DELETE" {
+		if err := this.Modules.DeviceDeleted(ctx, msg.Id); err != nil {
+			return err
+		}
+	}
+	return this.Controller.DeviceAnnounced(ctx, msg.Command, msg.Id)
 }
 
 // Version is the version of the engine from the build: the module version of a release, else
@@ -782,6 +805,10 @@ func (this *Server) Start(ctx context.Context) {
 	go this.Modules.RunHealthChecks(ctx, configuration.Duration(this.config.ModuleHealthCheckInterval), configuration.Duration(this.config.ModuleHealthRecheckInterval))
 	go this.Modules.RunWatches(ctx, 5*time.Second)
 	go this.Modules.RunResourceChecks(ctx, configuration.Duration(this.config.ResourceCheckCycle))
+	// every replica fills what it finds empty; a version filled meanwhile is left alone, and the
+	// queued reads are claimed by one replica each (DEP-13)
+	go this.Controller.FillDependencies(ctx)
+	go this.Controller.RunDependencyRefreshes(ctx, configuration.Duration(this.config.PollInterval))
 	if err := this.startKafka(ctx); err != nil {
 		this.logger.Error("unable to start kafka consumers", "error", err)
 	}

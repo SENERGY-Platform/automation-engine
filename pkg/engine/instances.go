@@ -67,6 +67,32 @@ func ErrDisabled(deploymentId string) error {
 	return model.Conflict("deployment %v is disabled", deploymentId)
 }
 
+// ErrDefective refuses a start of a deployment whose current version misses something it
+// depends on, naming what (DEP-14).
+func ErrDefective(deploymentId string, defects []model.Defect) error {
+	var parts []string
+	for _, d := range defects {
+		name := d.Id
+		if d.Name != "" {
+			name = fmt.Sprintf("%v (%v)", d.Name, d.Id)
+		}
+		parts = append(parts, fmt.Sprintf("%v %v of %v: %v", d.Kind, name, strings.Join(d.ElementIds, ", "), d.Reason))
+	}
+	return model.Conflict("deployment %v is defective: %v", deploymentId, strings.Join(parts, "; "))
+}
+
+// refuseDefective returns ErrDefective for a deployment with the mark of DEP-14, nil otherwise
+func refuseDefective(tx *store.Tx, deployment model.Deployment) error {
+	if deployment.DefectiveSince == nil {
+		return nil
+	}
+	defects, err := tx.DeploymentDefects([]string{deployment.Id})
+	if err != nil {
+		return err
+	}
+	return ErrDefective(deployment.Id, defects[deployment.Id])
+}
+
 // StartInstance creates an instance and runs it until all tokens wait or end. With a given
 // id, a second start with the same content returns the existing instance and created=false;
 // different content is a conflict.
@@ -100,6 +126,9 @@ func (this *Engine) startInstance(tx *store.Tx, request StartRequest, cause mode
 	}
 	if deployment.Disabled {
 		return model.Instance{}, false, ErrDisabled(deployment.Id)
+	}
+	if err = refuseDefective(tx, deployment); err != nil {
+		return model.Instance{}, false, err
 	}
 	version := request.DeploymentVersion
 	if version == 0 {
@@ -451,6 +480,9 @@ func (this *Engine) restartTarget(tx *store.Tx, inst store.Instance, version int
 	}
 	if deployment.Disabled {
 		return deployment, version, nil, ErrDisabled(deployment.Id)
+	}
+	if err = refuseDefective(tx, deployment); err != nil {
+		return deployment, version, nil, err
 	}
 	if version == 0 {
 		version = deployment.Version

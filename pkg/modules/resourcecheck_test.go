@@ -33,6 +33,7 @@ import (
 	"github.com/SENERGY-Platform/automation-engine/pkg/configuration"
 	"github.com/SENERGY-Platform/automation-engine/pkg/model"
 	"github.com/SENERGY-Platform/automation-engine/pkg/server"
+	"github.com/SENERGY-Platform/automation-engine/pkg/store"
 )
 
 // repository is a fake flow-repo or import-repository: it answers with the resource as the
@@ -311,5 +312,143 @@ func TestResourceCheckMarksChangedAndDeletedResources(t *testing.T) {
 	}
 	if found = changes(t, srv, d.Id, true); found["process_model|"+m.Id].Reason != "gone" {
 		t.Fatalf("a deleted model is marked gone: %v", found)
+	}
+}
+
+// A resource a module task names that the check finds gone in two checks in a row, a cycle apart,
+// makes its entry and the deployment defective: starts are refused. A single answer of a
+// repository is no fresh event, so no running instance ends (decision of 2026-12-22); once the
+// check finds the resource again, the deployment starts again (DEP-14).
+func TestAResourceTheCheckFindsGoneMakesTheDeploymentDefective(t *testing.T) {
+	srv, flows, _ := resourceServer(t)
+	c := srv.Controller
+	flows.allow("alice", "automation-engine")
+	flows.set("flow-1", map[string]any{"_id": "flow-1", "dateUpdated": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)})
+	d, err := c.CreateDeployment(ctx, alice, "smart-services", model.DeploymentInput{Name: "kitchen", Xml: b.Process(
+		b.Start("start"), b.Message("m", "never"), b.CatchMessage("wait", "m"),
+		b.Service("analyse", "analytics", b.InText("analytics.flow_id", "flow-1")), b.End("end"),
+		b.Flow("start", "wait"), b.Flow("wait", "analyse"), b.Flow("analyse", "end"),
+	)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := c.StartInstance(ctx, alice, "smart-services", model.StartInstanceInput{DeploymentId: d.Id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes(t, srv, d.Id)
+	if current, _ := c.GetDeployment(ctx, alice, "smart-services", d.Id); current.DefectiveSince != nil {
+		t.Fatalf("a flow that exists is no defect: %+v", current)
+	}
+
+	flows.set("flow-1", nil)
+	flows.allow("automation-engine")
+	changes(t, srv, d.Id)
+	if current, _ := c.GetDeployment(ctx, alice, "smart-services", d.Id); current.DefectiveSince != nil {
+		t.Fatalf("seen gone once is no defect yet: %+v", current)
+	}
+	changes(t, srv, d.Id)
+	current, err := c.GetDeployment(ctx, alice, "smart-services", d.Id)
+	if err != nil || current.DefectiveSince == nil || len(current.Defects) != 1 || current.Defects[0].Kind != model.ResourceKindFlows ||
+		current.Defects[0].Id != "flow-1" || current.Defects[0].Reason != model.DefectDeleted || !slices.Equal(current.Defects[0].ElementIds, []string{"analyse"}) {
+		t.Fatalf("the deleted flow is a defect of the deployment: %+v %v", current, err)
+	}
+	if running, _ := c.GetInstance(ctx, alice, "smart-services", inst.Id); running.State != model.StateRunning {
+		t.Fatalf("the running instance is not ended: %+v", running)
+	}
+	if _, err = c.StartInstance(ctx, alice, "smart-services", model.StartInstanceInput{DeploymentId: d.Id}); !errors.Is(err, model.ErrConflict) {
+		t.Fatalf("a start is refused: %v", err)
+	}
+
+	flows.set("flow-1", map[string]any{"_id": "flow-1", "dateUpdated": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)})
+	changes(t, srv, d.Id)
+	if current, _ = c.GetDeployment(ctx, alice, "smart-services", d.Id); current.DefectiveSince != nil {
+		t.Fatalf("found again, the flow is no defect: %+v", current)
+	}
+	if _, err = c.StartInstance(ctx, alice, "smart-services", model.StartInstanceInput{DeploymentId: d.Id}); err != nil {
+		t.Fatalf("it starts again: %v", err)
+	}
+}
+
+// The check carries its result into the lists also when it found nothing new, so that a write
+// that failed in an earlier cycle is caught up (DEP-14).
+func TestTheResourceCheckCatchesUpWithTheList(t *testing.T) {
+	srv, flows, _ := resourceServer(t)
+	c := srv.Controller
+	flows.allow("automation-engine")
+	d, err := c.CreateDeployment(ctx, alice, "smart-services", model.DeploymentInput{Name: "kitchen", Xml: b.Process(
+		b.Start("start"), b.Service("analyse", "analytics", b.InText("analytics.flow_id", "flow-gone")), b.End("end"),
+		b.Flow("start", "analyse"), b.Flow("analyse", "end"),
+	)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found := changes(t, srv, d.Id); found["flow|flow-gone"].Reason != "gone" {
+		t.Fatalf("precondition: the flow is gone: %v", found)
+	}
+	// what a failed write of the defect leaves
+	err = srv.Store.Tx(ctx, func(tx *store.Tx) error {
+		entries, err := tx.Dependencies(d.Id, 1)
+		if err != nil {
+			return err
+		}
+		for i := range entries {
+			entries[i].Defect, entries[i].DefectSince = "", nil
+		}
+		if err = tx.ReplaceDependencies(d.Id, 1, entries); err != nil {
+			return err
+		}
+		_, _, err = tx.SyncDeploymentDefect(d.Id)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes(t, srv, d.Id)
+	if current, _ := c.GetDeployment(ctx, alice, "smart-services", d.Id); current.DefectiveSince == nil {
+		t.Fatalf("the unchanged result is written into the list again: %+v", current)
+	}
+}
+
+// H1 of the third review: only a check that observes a resource gone again confirms it. A check
+// that fails, e.g. on a 403 or a 5xx of the repository, keeps the earlier result as a hint, but
+// neither confirms it nor clears it (DEP-14).
+func TestAFailedCheckDoesNotConfirmAResourceGone(t *testing.T) {
+	srv, flows, _ := resourceServer(t)
+	c := srv.Controller
+	flows.allow("automation-engine")
+	d, err := c.CreateDeployment(ctx, alice, "smart-services", model.DeploymentInput{Name: "kitchen", Xml: b.Process(
+		b.Start("start"), b.Service("analyse", "analytics", b.InText("analytics.flow_id", "flow-gone")), b.End("end"),
+		b.Flow("start", "analyse"), b.Flow("analyse", "end"),
+	)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defective := func() bool {
+		t.Helper()
+		current, err := c.GetDeployment(ctx, alice, "smart-services", d.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return current.DefectiveSince != nil
+	}
+	if found := changes(t, srv, d.Id); found["flow|flow-gone"].Reason != "gone" || defective() {
+		t.Fatalf("the first check sees it gone and confirms nothing: %v", found)
+	}
+	// the repository refuses every read, the check fails and keeps its earlier result
+	flows.allow()
+	if found := changes(t, srv, d.Id, true); found["flow|flow-gone"].Reason != "gone" || defective() {
+		t.Fatalf("a failed check confirms nothing: %v", found)
+	}
+	flows.allow("automation-engine")
+	changes(t, srv, d.Id)
+	if !defective() {
+		t.Fatal("the next check that sees it gone confirms it")
+	}
+	// and a failed check does not clear it either
+	flows.allow()
+	changes(t, srv, d.Id, true)
+	if !defective() {
+		t.Fatal("a failed check clears nothing")
 	}
 }

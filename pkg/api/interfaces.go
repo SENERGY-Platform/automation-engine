@@ -61,6 +61,8 @@ type Controller interface {
 	DeleteDeployment(ctx context.Context, token string, namespace string, id string) error
 	// DeploymentInstanceCount counts the instances of all users on a version; administrators only
 	DeploymentInstanceCount(ctx context.Context, token string, namespace string, id string, version int) (model.Count, error)
+	// GetDeploymentDependencies returns the dependency list of a version, the current with 0 (DEP-15)
+	GetDeploymentDependencies(ctx context.Context, token string, namespace string, id string, version int) (model.DependencyTree, error)
 	// ResourceUsage counts the deployment versions and instances that use a process model, flow
 	// or import type (SMS-15)
 	ResourceUsage(ctx context.Context, token string, namespace string, kind string, id string) (model.ResourceUsage, error)

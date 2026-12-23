@@ -259,6 +259,15 @@ func (this *ClientImpl) DeploymentInstanceCount(ctx context.Context, token strin
 	return result, err
 }
 
+func (this *ClientImpl) GetDeploymentDependencies(ctx context.Context, token string, namespace string, id string, version int) (result model.DependencyTree, err error) {
+	q := url.Values{}
+	if version > 0 {
+		q.Set("version", strconv.Itoa(version))
+	}
+	err = this.do(ctx, token, http.MethodGet, path("namespaces", namespace, "deployments", id, "dependencies"), q, nil, &result)
+	return result, err
+}
+
 func (this *ClientImpl) ResourceUsage(ctx context.Context, token string, namespace string, kind string, id string) (result model.ResourceUsage, err error) {
 	err = this.do(ctx, token, http.MethodGet, path("namespaces", namespace, "resource-usage", kind, id), nil, nil, &result)
 	return result, err

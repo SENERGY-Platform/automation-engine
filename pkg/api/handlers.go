@@ -676,6 +676,30 @@ func (h *handlers) deploymentInstanceCount(w http.ResponseWriter, r *http.Reques
 	respond(w, http.StatusOK, result, err)
 }
 
+// getDeploymentDependencies godoc
+//
+//	@Summary		what a version of a deployment depends on
+//	@Description	The entries come from the selection of each element (source selection), the model (model) and the ids module tasks name literally (task); the devices of a device group that the owner may use are its members. A direct entry with defect is not usable: device or device group deleted, a device group without a device the owner may use, a resource of a module task gone. While the current version has one, the deployment is defective (defective_since, defects): starts are refused (409), schedules, timer and message starts are skipped. The running instances of a version end with an incident when an entry of it becomes defective. A repaired entry lifts the mark; ended instances stay ended. A deployment of a gateway shows the mark, but the gateway does not know it. Needs the right to read the deployment.
+//	@Tags			deployments
+//	@Security		Bearer
+//	@Produce		json
+//	@Param			ns		path		string	true	"namespace"
+//	@Param			id		path		string	true	"deployment id"
+//	@Param			version	query		int		false	"version, default the current"
+//	@Success		200		{object}	model.DependencyTree
+//	@Failure		400,404	{object}	model.Error
+//	@Router			/namespaces/{ns}/deployments/{id}/dependencies [get]
+func (h *handlers) getDeploymentDependencies(w http.ResponseWriter, r *http.Request) {
+	q := newQuery(r)
+	version := q.int("version")
+	if q.err != nil {
+		writeError(w, q.err)
+		return
+	}
+	result, err := h.c.GetDeploymentDependencies(r.Context(), token(r), r.PathValue("ns"), r.PathValue("id"), version)
+	respond(w, http.StatusOK, result, err)
+}
+
 // resourceUsage godoc
 //
 //	@Summary		who uses a process model, flow or import type

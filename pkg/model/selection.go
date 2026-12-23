@@ -16,6 +16,8 @@
 
 package model
 
+import "slices"
+
 // Selection assigns devices to a task or device event of a deployment (DEP-05). It is stored
 // typed per element in the deployment version instead of as JSON in a process variable.
 type Selection struct {
@@ -54,4 +56,28 @@ type Configurable struct {
 
 func (this Selection) Empty() bool {
 	return this.DeviceId == "" && this.DeviceGroupId == "" && this.ImportId == "" && this.PipelineId == "" && this.OperatorId == "" && this.ConnectionDeviceId == ""
+}
+
+// SelectedResource names a resource a selection depends on by its kind, one of the ResourceKind
+// constants of resources.go, and its id.
+type SelectedResource struct {
+	Kind string
+	Id   string
+}
+
+// Resources are the resources the selection names: devices, a device group, an import or the
+// pipeline of an analytics operator (SNRGY-5235). The connection device is a device as well.
+func (this Selection) Resources() []SelectedResource {
+	var result []SelectedResource
+	add := func(kind string, id string) {
+		if id != "" && !slices.Contains(result, SelectedResource{Kind: kind, Id: id}) {
+			result = append(result, SelectedResource{Kind: kind, Id: id})
+		}
+	}
+	add(ResourceKindDevices, this.DeviceId)
+	add(ResourceKindDeviceGroups, this.DeviceGroupId)
+	add(ResourceKindImports, this.ImportId)
+	add(ResourceKindPipelines, this.PipelineId)
+	add(ResourceKindDevices, this.ConnectionDeviceId)
+	return result
 }

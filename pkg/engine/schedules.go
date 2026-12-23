@@ -81,6 +81,11 @@ func (this *Engine) fireSchedules(ctx context.Context, now time.Time) error {
 				this.logger.InfoContext(ctx, "scheduled start skipped, the deployment is disabled", "schedule_id", s.Id, "deployment_id", deployment.Id)
 				return nil
 			}
+			if deployment.DefectiveSince != nil {
+				// it starts nothing until what it depends on is repaired (DEP-14)
+				this.logger.InfoContext(ctx, "scheduled start skipped, the deployment is defective", "schedule_id", s.Id, "deployment_id", deployment.Id)
+				return nil
+			}
 			_, _, err = this.startInstance(tx, StartRequest{DeploymentId: deployment.Id, Owner: deployment.Owner}, model.CauseStart)
 			var modelErr *model.Error
 			if errors.As(err, &modelErr) && modelErr.Kind != model.KindInternal && modelErr.Kind != model.KindUnavailable {

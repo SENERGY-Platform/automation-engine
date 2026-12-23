@@ -1891,6 +1891,33 @@
                 },
                 "type": "object"
             },
+            "ModelDefect": {
+                "properties": {
+                    "element_ids": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array"
+                    },
+                    "id": {
+                        "type": "string"
+                    },
+                    "kind": {
+                        "type": "string"
+                    },
+                    "name": {
+                        "type": "string"
+                    },
+                    "reason": {
+                        "type": "string"
+                    },
+                    "since": {
+                        "format": "date-time",
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "ModelDeployment": {
                 "properties": {
                     "conversion": {
@@ -1899,6 +1926,19 @@
                     "created_at": {
                         "format": "date-time",
                         "type": "string"
+                    },
+                    "defective_since": {
+                        "format": "date-time",
+                        "type": [
+                            "null",
+                            "string"
+                        ]
+                    },
+                    "defects": {
+                        "items": {
+                            "$ref": "#/components/schemas/ModelDefect"
+                        },
+                        "type": "array"
                     },
                     "description": {
                         "type": "string"
