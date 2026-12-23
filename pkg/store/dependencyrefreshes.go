@@ -26,6 +26,10 @@ import (
 	"github.com/google/uuid"
 )
 
+// OwnerNotifications is the kind of the rows that queue the notification of an owner about
+// defective deployments, by user id (SNRGY-3936)
+const OwnerNotifications = "owners"
+
 // DependencyRefresh is a device group or device whose entries in dependency lists are read again,
 // with what earlier reads learned about it (DEP-13, DEP-14).
 type DependencyRefresh struct {
@@ -82,7 +86,12 @@ func (this *Tx) EnqueueDependencyRefresh(kind string, resourceId string, due tim
 
 // GetDependencyRefresh reads the state of a device group or device; found is false without one.
 func (this *Tx) GetDependencyRefresh(kind string, resourceId string) (r DependencyRefresh, found bool, err error) {
-	r, err = scanDependencyRefresh(this.queryRow("SELECT "+dependencyRefreshColumns+" FROM dependency_refreshes WHERE kind = ? AND resource_id = ?", kind, resourceId))
+	return this.getDependencyRefresh(kind, resourceId, false)
+}
+
+// getDependencyRefresh is GetDependencyRefresh; lock holds the row until the transaction ends
+func (this *Tx) getDependencyRefresh(kind string, resourceId string, lock bool) (r DependencyRefresh, found bool, err error) {
+	r, err = scanDependencyRefresh(this.queryRow("SELECT "+dependencyRefreshColumns+" FROM dependency_refreshes WHERE kind = ? AND resource_id = ?"+this.forUpdate(lock), kind, resourceId))
 	if errors.Is(err, sql.ErrNoRows) {
 		return DependencyRefresh{Kind: kind, ResourceId: resourceId}, false, nil
 	}
@@ -119,9 +128,11 @@ func (this *Tx) ClaimDependencyRefreshes(now time.Time, until time.Time, limit i
 
 // FinishDependencyRefresh ends the claim of claimed. next is when to read again, nil for not
 // again unless enqueued meanwhile; a newer enqueue keeps its due time. A row without due read and
-// without state goes.
+// without state goes. The row is locked from the read of its generation on, so that an enqueue
+// that commits meanwhile is not overwritten (Postgres read committed); SQLite transactions are
+// exclusive.
 func (this *Tx) FinishDependencyRefresh(claimed DependencyRefresh, next *time.Time, attempts int) error {
-	current, found, err := this.GetDependencyRefresh(claimed.Kind, claimed.ResourceId)
+	current, found, err := this.getDependencyRefresh(claimed.Kind, claimed.ResourceId, true)
 	if err != nil || !found {
 		return err
 	}
@@ -213,6 +224,25 @@ func (this *Tx) DefectiveResources() (result []model.SelectedResource, err error
 	return result, rows.Err()
 }
 
+// UnobservedSelectedDevices lists the devices that a direct entry of a selection names whose
+// right has never been read, e.g. in a list an engine before SNRGY-3936 wrote, ordered by id.
+func (this *Tx) UnobservedSelectedDevices() (result []string, err error) {
+	rows, err := this.query("SELECT DISTINCT resource_id FROM dependencies WHERE parent_id = '' AND kind = ? AND source = ? AND observed_at = 0 ORDER BY 1",
+		model.ResourceKindDevices, model.DependencySelection)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		result = append(result, id)
+	}
+	return result, rows.Err()
+}
+
 // HasDependenciesOn reports whether an entry names the resource; with direct only a direct one,
 // otherwise also a member of a group.
 func (this *Tx) HasDependenciesOn(kind string, resourceId string, direct bool) (bool, error) {
@@ -227,12 +257,47 @@ func (this *Tx) HasDependenciesOn(kind string, resourceId string, direct bool) (
 // ClaimDependencyRecheck reports whether this replica queues the periodic read of defective
 // entries now: once per interval for all replicas together.
 func (this *Tx) ClaimDependencyRecheck(now time.Time, interval time.Duration) (bool, error) {
-	result, err := this.exec("UPDATE counters SET value = ? WHERE name = 'dependency_recheck' AND value <= ?", millis(now), millis(now.Add(-interval)))
+	return this.claimCounter("dependency_recheck", now, interval)
+}
+
+// ClaimDependencyAccessCheck reports whether this replica runs an occurrence of the schedule of
+// the read of every device and device group of the lists: the counter keeps the last occurrence
+// run, so that of the replicas exactly one runs each, and none an earlier one (SNRGY-3936).
+func (this *Tx) ClaimDependencyAccessCheck(occurrence time.Time) (bool, error) {
+	result, err := this.exec("UPDATE counters SET value = ? WHERE name = 'dependency_access_check' AND value < ?", millis(occurrence), millis(occurrence))
 	if err != nil {
 		return false, err
 	}
 	n, err := result.RowsAffected()
 	return n == 1, err
+}
+
+func (this *Tx) claimCounter(name string, now time.Time, interval time.Duration) (bool, error) {
+	result, err := this.exec("UPDATE counters SET value = ? WHERE name = ? AND value <= ?", millis(now), name, millis(now.Add(-interval)))
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
+// DirectResources lists the device groups and devices that a direct entry of any version names,
+// ordered by kind and id (SNRGY-3936).
+func (this *Tx) DirectResources() (result []model.SelectedResource, err error) {
+	rows, err := this.query("SELECT DISTINCT kind, resource_id FROM dependencies WHERE parent_id = '' AND kind IN (?, ?) ORDER BY 1, 2",
+		model.ResourceKindDeviceGroups, model.ResourceKindDevices)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r model.SelectedResource
+		if err = rows.Scan(&r.Kind, &r.Id); err != nil {
+			return nil, err
+		}
+		result = append(result, r)
+	}
+	return result, rows.Err()
 }
 
 // RemoveUnlistedDependencyRefreshes removes the state of resources that no entry names any more

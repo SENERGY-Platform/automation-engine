@@ -94,8 +94,9 @@ func (this *Tx) OwnedCounts(userId string) (map[string]int, error) {
 }
 
 // DeleteOwned deletes everything a user owns, in all namespaces (SEC-08): instances,
-// deployments with all their instances, models and the user's settings. Rights are queued for
-// removal from permissions-v2.
+// deployments with all their instances, models and the user's settings, and the notification
+// about defective deployments queued for the user with the endings it would name (SNRGY-3936).
+// Rights are queued for removal from permissions-v2.
 //
 // Modules are not queued for removal: user-management removes the user's resources in the other
 // services itself, and a token of the deleted user would fail every attempt.
@@ -143,7 +144,8 @@ func (this *Tx) DeleteOwned(userId string) error {
 	if _, err := this.exec("DELETE FROM models WHERE owner = ?", userId); err != nil {
 		return err
 	}
-	for _, statement := range []string{"DELETE FROM schedules WHERE owner = ?", "DELETE FROM io_values WHERE user_id = ?"} {
+	for _, statement := range []string{"DELETE FROM schedules WHERE owner = ?", "DELETE FROM io_values WHERE user_id = ?",
+		"DELETE FROM defect_endings WHERE owner = ?", "DELETE FROM dependency_refreshes WHERE kind = '" + OwnerNotifications + "' AND resource_id = ?"} {
 		if _, err := this.exec(statement, userId); err != nil {
 			return err
 		}

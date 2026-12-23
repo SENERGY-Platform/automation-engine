@@ -42,6 +42,7 @@ import (
 	devicerepository "github.com/SENERGY-Platform/device-repository/v3/lib/client"
 	devicerepomodel "github.com/SENERGY-Platform/device-repository/v3/lib/model"
 	"github.com/SENERGY-Platform/models/go/models"
+	permmodel "github.com/SENERGY-Platform/permissions-v2/pkg/model"
 )
 
 var (
@@ -49,23 +50,37 @@ var (
 	bob   = client.TestToken("bob")
 )
 
+// administrator is a user with the realm role admin
+const administrator = "carol"
+
 // engineToken is the token of the engine, which sees the stored members of every group
 const engineToken = "engine-token"
 
 // groups stands in for device-repository: device groups by id with their stored devices, of which
 // a read with the token of a user returns those the user may use, 404 for a group that is not
-// there; the token of the engine reads every stored device and reads devices. Any other method
-// of the client is not expected.
+// there; the token of the engine reads every stored device and reads devices. It stands in for
+// permissions-v2 as well: a user has every right on every device and device group except those
+// denied (SNRGY-3936). Any other method of the client is not expected.
 type groups struct {
 	devicerepository.Interface
 	mux    sync.Mutex
 	groups map[string]models.DeviceGroup
 	// devices alice may not use
 	denied map[string]bool
+	// device groups alice may not use
+	deniedGroups map[string]bool
+	// devices alice may read, but not execute
+	readOnly map[string]bool
+	// the checks of rights: topic, ids and rights
+	checks []string
+	// a status answered instead of rights, 0 for none
+	rightsStatus int
 	// devices that do not exist
 	gone map[string]bool
 	// a status answered instead of a device, 0 for none
 	deviceStatus int
+	// a status answered instead of a device type, 0 for none
+	typeStatus int
 	// a status answered instead of the group to a token, 0 for none
 	status func(id string, token string) int
 	// called with what a read of a group answers, before it answers
@@ -87,6 +102,62 @@ func (this *groups) deny(device string, denied bool) {
 	this.mux.Lock()
 	defer this.mux.Unlock()
 	this.denied[device] = denied
+}
+
+func (this *groups) denyGroup(group string, denied bool) {
+	this.mux.Lock()
+	defer this.mux.Unlock()
+	this.deniedGroups[group] = denied
+}
+
+func (this *groups) rightsChecks() []string {
+	this.mux.Lock()
+	defer this.mux.Unlock()
+	return slices.Clone(this.checks)
+}
+
+func (this *groups) setTypeStatus(status int) {
+	this.mux.Lock()
+	defer this.mux.Unlock()
+	this.typeStatus = status
+}
+
+func (this *groups) setDeviceStatus(status int) {
+	this.mux.Lock()
+	defer this.mux.Unlock()
+	this.deviceStatus = status
+}
+
+func (this *groups) setGone(device string, gone bool) {
+	this.mux.Lock()
+	defer this.mux.Unlock()
+	this.gone[device] = gone
+}
+
+func (this *groups) setRightsStatus(status int) {
+	this.mux.Lock()
+	defer this.mux.Unlock()
+	this.rightsStatus = status
+}
+
+// CheckMultiplePermissionsContext answers as permissions-v2 for the devices and device groups
+func (this *groups) CheckMultiplePermissionsContext(_ context.Context, _ string, topic string, ids []string, permissions ...permmodel.Permission) (map[string]bool, error, int) {
+	this.mux.Lock()
+	defer this.mux.Unlock()
+	this.checks = append(this.checks, fmt.Sprintf("%v %v %c", topic, strings.Join(ids, ","), permissions))
+	if this.rightsStatus != 0 {
+		return nil, fmt.Errorf("status %v", this.rightsStatus), this.rightsStatus
+	}
+	result := map[string]bool{}
+	for _, id := range ids {
+		switch topic {
+		case model.ResourceKindDevices:
+			result[id] = !this.denied[id] && !(this.readOnly[id] && slices.Contains(permissions, permmodel.Execute))
+		case model.ResourceKindDeviceGroups:
+			result[id] = !this.deniedGroups[id]
+		}
+	}
+	return result, nil, http.StatusOK
 }
 
 func (this *groups) setStatus(status func(id string, token string) int) {
@@ -139,7 +210,23 @@ func (this *groups) ReadDevice(_ context.Context, id string, token string, _ dev
 	if this.gone[id] {
 		return models.Device{}, errors.New("not found"), http.StatusNotFound
 	}
-	return models.Device{Id: id}, nil, http.StatusOK
+	if this.denied[id] && token != engineToken {
+		return models.Device{}, errors.New("access denied"), http.StatusForbidden
+	}
+	return models.Device{Id: id, LocalId: "local-" + id, DeviceTypeId: "dt"}, nil, http.StatusOK
+}
+
+// ReadDeviceType knows one device type with an event service of the function of
+// bpmntest.CatchDeviceEvent
+func (this *groups) ReadDeviceType(_ context.Context, id string, _ string) (models.DeviceType, error, int) {
+	this.mux.Lock()
+	status := this.typeStatus
+	this.mux.Unlock()
+	if status != 0 {
+		return models.DeviceType{}, fmt.Errorf("status %v", status), status
+	}
+	return models.DeviceType{Id: id, Services: []models.Service{{Id: "s-event", LocalId: "event", Interaction: models.EVENT,
+		Outputs: []models.Content{{ContentVariable: models.ContentVariable{Name: "value", FunctionId: "f"}}}}}}, nil, http.StatusOK
 }
 
 func sortedIds(m map[string]models.DeviceGroup) []string {
@@ -185,13 +272,21 @@ func waitingProcess() string {
 }
 
 func newDependencyEnv(t *testing.T, devices ...string) *dependencyEnv {
+	return newDependencyEnvWith(t, nil, devices...)
+}
+
+// newDependencyEnvWith is newDependencyEnv with a configuration that configure changes
+func newDependencyEnvWith(t *testing.T, configure func(config *configuration.Config), devices ...string) *dependencyEnv {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	config := configuration.Default()
 	config.SqlitePath = storetest.MemoryDsn()
 	config.DependencyRefreshDelay = "0s"
 	config.DependencyRecheckInterval = recheck.String()
-	repo := &groups{groups: map[string]models.DeviceGroup{}, denied: map[string]bool{}, gone: map[string]bool{}}
+	if configure != nil {
+		configure(&config)
+	}
+	repo := &groups{groups: map[string]models.DeviceGroup{}, denied: map[string]bool{}, deniedGroups: map[string]bool{}, readOnly: map[string]bool{}, gone: map[string]bool{}}
 	if devices == nil {
 		devices = []string{"dev-1", "dev-2"}
 	}
@@ -201,10 +296,14 @@ func newDependencyEnv(t *testing.T, devices ...string) *dependencyEnv {
 		if this.tokensFail {
 			return "", errors.New("keycloak unreachable")
 		}
+		if user == administrator {
+			// as the token exchange gives it, with the realm roles of the user
+			return auth.UnsignedToken(user, "admin"), nil
+		}
 		return auth.UnsignedTokens(user)
 	}
 	srv, err := server.New(ctx, config, slog.New(slog.NewTextHandler(io.Discard, nil)), server.Dependencies{DeviceRepository: repo, UserToken: tokens,
-		AdminToken: auth.Static(engineToken), Marshaller: noCommands{}, Producer: noProducer{}})
+		AdminToken: auth.Static(engineToken), Marshaller: noCommands{}, Producer: noProducer{}, DependencyRights: repo})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,6 +316,8 @@ func newDependencyEnv(t *testing.T, devices ...string) *dependencyEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// the deploy queued a read of the right on the selected device (SNRGY-3936)
+	this.settle(time.Now())
 	return this
 }
 
@@ -239,7 +340,7 @@ func (this *dependencyEnv) queued(now time.Time) (n int) {
 	this.t.Helper()
 	err := this.srv.Store.Tx(this.ctx, func(tx *store.Tx) error {
 		for _, kind := range []string{model.ResourceKindDeviceGroups, model.ResourceKindDevices} {
-			for _, id := range []string{"g1", "g2", "dev-1", "dev-2", "dev-3", "dev-direct"} {
+			for _, id := range []string{"g1", "g2", "dev-1", "dev-2", "dev-3", "dev-direct", "dev-other"} {
 				r, found, err := tx.GetDependencyRefresh(kind, id)
 				if err != nil {
 					return err

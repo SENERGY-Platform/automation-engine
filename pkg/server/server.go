@@ -120,6 +120,9 @@ type Dependencies struct {
 	Hubs devicerepositoryclient.Interface
 	// fog: the owner of the network of the gateway (FOG-11); the cert-manager of the cloud proxy if not given
 	NetworkOwner fogsync.NetworkOwner
+	// cloud: the rights of owners on the devices and device groups their deployments select
+	// (SNRGY-3936); Permissions if not given
+	DependencyRights controller.Rights
 }
 
 func openStore(ctx context.Context, config configuration.Config) (*store.Store, error) {
@@ -374,8 +377,18 @@ func New(ctx context.Context, config configuration.Config, logger *slog.Logger, 
 		// a gateway does not know the mark of a defective deployment; the cloud keeps the lists of
 		// the deployments of gateways as well (DEP-13). repo is not wrapped with WithCache: a
 		// change of a group has to be seen at once.
-		c.SetDependencies(repo, userToken, adminToken, controller.DependencySettings{
-			Delay: configuration.Duration(config.DependencyRefreshDelay), Recheck: configuration.Duration(config.DependencyRecheckInterval)}, logger)
+		rights := deps.DependencyRights
+		if rights == nil && permissionsClient != nil {
+			rights = permissionsClient
+		}
+		accessCheck, err := config.DependencyAccessSchedule()
+		if err != nil {
+			s.Close()
+			return nil, err
+		}
+		c.SetDependencies(repo, userToken, adminToken, rights, controller.DependencySettings{
+			Delay: configuration.Duration(config.DependencyRefreshDelay), Recheck: configuration.Duration(config.DependencyRecheckInterval),
+			AccessCheck: accessCheck, NotifyOwners: config.NotifyOwnerOnLostAccess}, logger)
 		runtime.SetDependencies(c)
 	}
 	if service != nil && config.PermissionsKafkaTopic != "" && config.KafkaUrl != "" {
@@ -614,10 +627,12 @@ func (this *Server) startKafka(ctx context.Context) error {
 }
 
 // HandleDeviceGroupMessage reacts to a device group that device-repository wrote or deleted or
-// whose rights permissions-v2 changed: the event descriptions of deployments that select it change
-// (DEP-08), the watches of the group are checked (SNRGY-5132), and a read of the group for the
-// dependency lists is queued, a DELETE marks their entries at once (DEP-13, DEP-14). An error
-// repeats the message.
+// whose rights permissions-v2 changed: the watches of the group are checked (SNRGY-5132), and a
+// read of the group is queued, which follows the dependency lists, reads the right of the owners
+// again after RIGHTS and derives the event descriptions of deployments that select it again
+// (DEP-08, DEP-13, SNRGY-3936); a DELETE marks their entries at once (DEP-14). Only without the
+// lists, e.g. on a gateway, the handler derives the descriptions itself. An error repeats the
+// message.
 func (this *Server) HandleDeviceGroupMessage(ctx context.Context, delivery []byte) error {
 	var msg struct {
 		Command string `json:"command"`
@@ -631,18 +646,20 @@ func (this *Server) HandleDeviceGroupMessage(ctx context.Context, delivery []byt
 		return err
 	}
 	// only the database: the read is done by the queue, not here
-	if err := this.Controller.DeviceGroupAnnounced(ctx, msg.Command, msg.Id); err != nil {
+	queued, err := this.Controller.DeviceGroupAnnounced(ctx, msg.Command, msg.Id)
+	if err != nil || queued {
 		return err
 	}
 	return this.Controller.RecomputeDeviceGroup(ctx, msg.Id)
 }
 
-// HandleDeviceMessage reacts to a device that device-repository deleted: the watches of the
-// device groups it was in are checked, since the groups keep it without an announcement of
-// their own (SNRGY-5132), and its direct entries in dependency lists become defective. A DELETE
-// and changed rights, which permissions-v2 publishes, queue a look for the groups that contain
-// the device; whether a directly selected device is still usable after RIGHTS is left to
-// SNRGY-3936 (DEP-13, DEP-14). An error repeats the message.
+// HandleDeviceMessage reacts to a device that device-repository deleted or whose rights
+// permissions-v2 changed: the watches of the device groups it was in are checked, since the
+// groups keep it without an announcement of their own (SNRGY-5132), and its direct entries in
+// dependency lists become defective on a DELETE. A DELETE and changed rights queue a read of the
+// device, which reads the right of the owners that select it directly and the groups that contain
+// it (DEP-13, DEP-14, SNRGY-3936); the rights in the message are not used. An error repeats the
+// message.
 func (this *Server) HandleDeviceMessage(ctx context.Context, delivery []byte) error {
 	var msg struct {
 		Command string `json:"command"`
@@ -651,8 +668,8 @@ func (this *Server) HandleDeviceMessage(ctx context.Context, delivery []byte) er
 	if json.Unmarshal(delivery, &msg) != nil || msg.Id == "" {
 		return nil
 	}
-	if msg.Command == "DELETE" {
-		if err := this.Modules.DeviceDeleted(ctx, msg.Id); err != nil {
+	if msg.Command == "DELETE" || msg.Command == "RIGHTS" {
+		if err := this.Modules.DeviceChanged(ctx, msg.Id); err != nil {
 			return err
 		}
 	}

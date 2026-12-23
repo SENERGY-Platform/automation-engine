@@ -17,8 +17,12 @@
 package store_test
 
 import (
+	"context"
 	"fmt"
+	"math/rand"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -353,4 +357,226 @@ func TestAClaimAfterAnExpiredOneHasANewGeneration(t *testing.T) {
 			return nil
 		})
 	})
+}
+
+// Each occurrence of the access check is claimed by one replica, apart from the recheck, an
+// earlier one after a later not at all; it queues every device group and device a direct entry
+// names, members not (SNRGY-3936).
+func TestTheAccessCheckIsClaimedOncePerOccurrenceAndNamesTheDirectEntries(t *testing.T) {
+	storetest.Run(t, func(t *testing.T, s *store.Store) {
+		tx(t, s, func(tx *store.Tx) error {
+			if claimed, err := tx.ClaimDependencyRecheck(t0, 10*time.Minute); err != nil || !claimed {
+				return fmt.Errorf("precondition: the recheck is claimed: %v %v", claimed, err)
+			}
+			for _, step := range []struct {
+				at      time.Duration
+				claimed bool
+			}{{0, true}, {0, false}, {24 * time.Hour, true}, {0, false}, {24 * time.Hour, false}} {
+				claimed, err := tx.ClaimDependencyAccessCheck(t0.Add(step.at))
+				if err != nil || claimed != step.claimed {
+					return fmt.Errorf("at %v: %v %v", step.at, claimed, err)
+				}
+			}
+			if err := seedVersions(tx, "processes"); err != nil {
+				return err
+			}
+			device := store.Dependency{Dependency: model.Dependency{Id: "dev-entry", Kind: model.ResourceKindDevices, ResourceId: "dev-direct", Source: model.DependencySelection, UpdatedAt: t0}}
+			pipeline := store.Dependency{Dependency: model.Dependency{Id: "p-entry", Kind: model.ResourceKindPipelines, ResourceId: "p", Source: model.DependencySelection, UpdatedAt: t0}}
+			if err := tx.ReplaceDependencies("d", 5, append(group("v5", ""), device, pipeline)); err != nil {
+				return err
+			}
+			if err := tx.ReplaceDependencies("d", 4, group("v4", "")); err != nil {
+				return err
+			}
+			resources, err := tx.DirectResources()
+			expected := []model.SelectedResource{{Kind: model.ResourceKindDeviceGroups, Id: "g"}, {Kind: model.ResourceKindDevices, Id: "dev-direct"}}
+			if err != nil || !slices.Equal(resources, expected) {
+				return fmt.Errorf("each group and device of a direct entry once: %+v %v", resources, err)
+			}
+			return nil
+		})
+	})
+}
+
+// The deployments of an owner with a defective current version are read for the notification of
+// the owner (SNRGY-3936).
+func TestTheDefectiveDeploymentsOfAnOwner(t *testing.T) {
+	storetest.Run(t, func(t *testing.T, s *store.Store) {
+		tx(t, s, func(tx *store.Tx) error {
+			if err := seedVersions(tx, "processes"); err != nil {
+				return err
+			}
+			if defective, err := tx.DefectiveDeploymentsOf("alice"); err != nil || len(defective) != 0 {
+				return fmt.Errorf("none yet: %+v %v", defective, err)
+			}
+			if err := tx.ReplaceDependencies("d", 5, group("v5", model.DefectNoAccess)); err != nil {
+				return err
+			}
+			if _, _, err := tx.SyncDeploymentDefect("d"); err != nil {
+				return err
+			}
+			defective, err := tx.DefectiveDeploymentsOf("alice")
+			if err != nil || len(defective) != 1 || defective[0].Id != "d" || defective[0].DefectiveSince == nil {
+				return fmt.Errorf("the deployment of alice: %+v %v", defective, err)
+			}
+			if other, err := tx.DefectiveDeploymentsOf("bob"); err != nil || len(other) != 0 {
+				return fmt.Errorf("not of bob: %+v %v", other, err)
+			}
+			return nil
+		})
+	})
+}
+
+// A replica that finishes a read while a message queues the same resource again keeps that
+// enqueue: the finish locks the row before it compares the generation, so that an enqueue that
+// commits in between is neither overwritten nor deleted (Postgres read committed; SQLite
+// transactions are exclusive). Otherwise the owner notification or the read after a RIGHTS message
+// that came during a read would be lost.
+func TestAnEnqueueDuringTheFinishOfAReadIsKept(t *testing.T) {
+	s := storetest.OpenPostgres(t)
+	ctx := context.Background()
+	tx(t, s, func(tx *store.Tx) error { return tx.EnqueueDependencyRefresh("owners", "alice", t0, false) })
+	var claimed store.DependencyRefresh
+	tx(t, s, func(tx *store.Tx) error {
+		r, err := tx.ClaimDependencyRefreshes(t0, t0.Add(time.Minute), 10)
+		if err != nil || len(r) != 1 {
+			return fmt.Errorf("claim: %+v %v", r, err)
+		}
+		claimed = r[0]
+		return nil
+	})
+	enqueued, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 2)
+	go func() {
+		done <- s.Tx(ctx, func(tx *store.Tx) error {
+			if err := tx.EnqueueDependencyRefresh("owners", "alice", t0.Add(time.Minute), false); err != nil {
+				return err
+			}
+			close(enqueued)
+			<-release
+			return nil
+		})
+	}()
+	<-enqueued
+	go func() {
+		done <- s.Tx(ctx, func(tx *store.Tx) error { return tx.FinishDependencyRefresh(claimed, nil, 0) })
+	}()
+	// the finish waits for the row of the enqueue, which commits only now
+	time.Sleep(300 * time.Millisecond)
+	close(release)
+	for i := 0; i < 2; i++ {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx(t, s, func(tx *store.Tx) error {
+		r, found, err := tx.GetDependencyRefresh("owners", "alice")
+		if err != nil || !found || r.DueAt == nil || !r.DueAt.Equal(t0) {
+			return fmt.Errorf("the enqueue keeps the row due: %v %+v %v", found, r, err)
+		}
+		return nil
+	})
+}
+
+// Descriptions derived again are stored only over those of a derivation whose ticket, taken before
+// its reads, is not later, so that two replicas deriving the same version at once leave those of
+// the later read (SNRGY-3936).
+func TestDescriptionsOfAnEarlierDerivationAreNotStoredOverALaterOne(t *testing.T) {
+	storetest.Run(t, func(t *testing.T, s *store.Store) {
+		tx(t, s, func(tx *store.Tx) error {
+			if err := seedVersions(tx, "processes"); err != nil {
+				return err
+			}
+			earlier, err := tx.DescribeTicket()
+			if err != nil {
+				return err
+			}
+			later, err := tx.DescribeTicket()
+			if err != nil || later <= earlier {
+				return fmt.Errorf("tickets grow: %v %v %v", earlier, later, err)
+			}
+			description := func(id string) []model.EventDescription {
+				return []model.EventDescription{{Id: id, DeploymentId: "d", Version: 5, ElementId: "wait", Namespace: "processes", Owner: "alice",
+					MessageName: "d_wait", Topic: "t", Script: "true", ValueVariable: "v"}}
+			}
+			if written, err := tx.ReplaceEventDescriptionsOf("d", 5, later, description("later"), nil, t0); err != nil || !written {
+				return fmt.Errorf("the later read is stored: %v %v", written, err)
+			}
+			if written, err := tx.ReplaceEventDescriptionsOf("d", 5, earlier, description("earlier"), nil, t0); err != nil || written {
+				return fmt.Errorf("the earlier read is not stored over it: %v %v", written, err)
+			}
+			stored, err := tx.ListEventDescriptions("d", 5)
+			if err != nil || len(stored) != 1 || stored[0].Id != "later" {
+				return fmt.Errorf("the descriptions of the later read stay: %+v %v", stored, err)
+			}
+			if written, err := tx.ReplaceEventDescriptionsOf("d", 5, later, description("same"), nil, t0); err != nil || !written {
+				return fmt.Errorf("the same ticket writes again: %v %v", written, err)
+			}
+			return nil
+		})
+	})
+}
+
+// Replicas that claim and finish reads while messages queue single reads and the access check
+// queues many, in the order of the controller (kind, then id), neither deadlock nor fail on
+// Postgres, where finishing locks the row (SNRGY-3936).
+func TestConcurrentClaimsFinishesAndEnqueuesDoNotDeadlock(t *testing.T) {
+	s := storetest.OpenPostgres(t)
+	ctx := context.Background()
+	ids := []string{"a", "b", "c", "d", "e", "f"}
+	var mux sync.Mutex
+	var failures []error
+	note := func(err error) {
+		if err != nil {
+			mux.Lock()
+			failures = append(failures, err)
+			mux.Unlock()
+		}
+	}
+	var wg sync.WaitGroup
+	for w := 0; w < 8; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			r := rand.New(rand.NewSource(int64(w)))
+			for i := 0; i < 60; i++ {
+				now := t0.Add(time.Duration(i) * time.Second)
+				switch r.Intn(3) {
+				case 0:
+					var claimed []store.DependencyRefresh
+					note(s.Tx(ctx, func(tx *store.Tx) (err error) {
+						claimed, err = tx.ClaimDependencyRefreshes(now.Add(time.Hour), now.Add(time.Hour+time.Second), 3)
+						return err
+					}))
+					for _, c := range claimed {
+						note(s.Tx(ctx, func(tx *store.Tx) error { return tx.FinishDependencyRefresh(c, nil, 0) }))
+					}
+				case 1:
+					note(s.Tx(ctx, func(tx *store.Tx) error {
+						return tx.EnqueueDependencyRefresh(model.ResourceKindDevices, ids[r.Intn(len(ids))], now, false)
+					}))
+				default:
+					note(s.Tx(ctx, func(tx *store.Tx) error {
+						for _, kind := range []string{model.ResourceKindDeviceGroups, model.ResourceKindDevices} {
+							for _, id := range ids {
+								if err := tx.EnqueueDependencyRefresh(kind, id, now, true); err != nil {
+									return err
+								}
+							}
+						}
+						return nil
+					}))
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	deadlocks := 0
+	for _, err := range failures {
+		if strings.Contains(err.Error(), "deadlock") {
+			deadlocks++
+		}
+	}
+	if len(failures) > 0 {
+		t.Fatalf("%v failures, %v of them deadlocks: %v", len(failures), deadlocks, failures[0])
+	}
 }

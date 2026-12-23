@@ -32,7 +32,10 @@ import (
 	"github.com/SENERGY-Platform/automation-engine/pkg/modules"
 	"github.com/SENERGY-Platform/automation-engine/pkg/store"
 	devicerepository "github.com/SENERGY-Platform/device-repository/v3/lib/client"
+	permmodel "github.com/SENERGY-Platform/permissions-v2/pkg/model"
+	"github.com/SENERGY-Platform/service-commons/pkg/jwt"
 	"github.com/google/uuid"
+	"github.com/robfig/cron/v3"
 )
 
 // The dependency list of a deployment version (DEP-13) names what the version fixes: the
@@ -42,9 +45,10 @@ import (
 // has one, and the running instances of the affected version end with an incident.
 //
 // A defect ends running instances, so it comes only from what is known for sure: a DELETE
-// message, a read of device-repository that answers with the group, or two 404 at least the
-// recheck interval apart. A read that fails, times out or is refused (401, 403, a token that
-// cannot be had) changes nothing and is repeated later.
+// message, a read of device-repository that answers with the group, two 404 at least the recheck
+// interval apart, or the right of the owner read again from permissions-v2 (SNRGY-3936). A read
+// that fails, times out or is refused (401, 403, a token that cannot be had) changes nothing and
+// is repeated later.
 
 // endsOnFirstSight decides whether a defect that the engine finds without a fresh event, e.g. in
 // the first list of a version in use after the update that introduced the lists or through the
@@ -62,11 +66,23 @@ type DependencySettings struct {
 	// a 404 counts as deleted only when a read at least this much later still has it; defective
 	// entries are read again in this interval, so that a repair is noticed without a message
 	Recheck time.Duration
+	// when every device and device group of the lists is read again with the rights of the
+	// owners, also without a message (SNRGY-3936); nil for never
+	AccessCheck cron.Schedule
+	// the owner of deployments that became defective or whose instances a defect ended is told,
+	// once for all of them (SNRGY-3936)
+	NotifyOwners bool
 }
 
 // DefaultDependencySettings are those of the configuration defaults.
 func DefaultDependencySettings() DependencySettings {
-	return DependencySettings{Delay: 2 * time.Second, Recheck: 10 * time.Minute}
+	return DependencySettings{Delay: 2 * time.Second, Recheck: 10 * time.Minute, NotifyOwners: true}
+}
+
+// Rights reads the rights of a user on resources of a topic of permissions-v2, as its client
+// does. The kinds devices and device-groups of the lists are the names of their topics.
+type Rights interface {
+	CheckMultiplePermissionsContext(ctx context.Context, token string, topicId string, ids []string, permissions ...permmodel.Permission) (map[string]bool, error, int)
 }
 
 // dependencySource reads the device groups and devices of the lists
@@ -79,18 +95,21 @@ type dependencySource struct {
 	// the token of the engine, for the groups that contain a device and whether a device exists;
 	// nil leaves both out
 	adminToken auth.TokenSource
-	settings   DependencySettings
-	logger     *slog.Logger
+	// the rights of the owners on the devices and device groups that selections name directly
+	// (SNRGY-3936); nil checks none
+	rights   Rights
+	settings DependencySettings
+	logger   *slog.Logger
 }
 
 // SetDependencies enables the dependency lists (DEP-13); without, nothing is listed and nothing
-// becomes defective, as on a gateway, which does not know the mark. groups and adminToken may be
-// nil.
-func (this *Controller) SetDependencies(groups devicerepository.Interface, tokens auth.UserTokenSource, adminToken auth.TokenSource, settings DependencySettings, logger *slog.Logger) {
+// becomes defective, as on a gateway, which does not know the mark. groups, adminToken and rights
+// may be nil.
+func (this *Controller) SetDependencies(groups devicerepository.Interface, tokens auth.UserTokenSource, adminToken auth.TokenSource, rights Rights, settings DependencySettings, logger *slog.Logger) {
 	if settings.Recheck <= 0 {
 		settings.Recheck = DefaultDependencySettings().Recheck
 	}
-	this.dependencies = &dependencySource{groups: groups, tokens: tokens, adminToken: adminToken, settings: settings, logger: logger}
+	this.dependencies = &dependencySource{groups: groups, tokens: tokens, adminToken: adminToken, rights: rights, settings: settings, logger: logger}
 }
 
 // readState is what a read of device-repository learned about a resource
@@ -114,6 +133,9 @@ type groupRead struct {
 	members []string
 	// those of them the owner may use, read with the token of the owner
 	usable map[string]bool
+	// the owner may not execute the group itself (SNRGY-3936); what of it the owner may use is
+	// not read then, and members and usable are not known
+	denied bool
 	// why nothing was learned, for the log
 	err error
 }
@@ -191,13 +213,62 @@ func combine(stored groupRead, haveStored bool, usable groupRead) groupRead {
 	return result
 }
 
-// readGroup reads a device group for owner: the devices stored in it and those the owner may use
+// readGroup reads a device group a selection names for owner: the devices stored in it, whether
+// the owner may execute the group and the devices of it the owner may use
 func (this *dependencySource) readGroup(ctx context.Context, owner string, groupId string) groupRead {
 	stored, haveStored := this.readStored(ctx, groupId)
+	return this.readFor(ctx, owner, groupId, stored, haveStored, true)
+}
+
+// readFor reads a device group for owner after the read of its stored devices; with checkAccess,
+// as for a group a selection names, first whether the owner may execute it, as the deploy
+// requires (SNRGY-3936)
+func (this *dependencySource) readFor(ctx context.Context, owner string, groupId string, stored groupRead, haveStored bool, checkAccess bool) groupRead {
 	if haveStored && stored.state != readFound {
 		return stored
 	}
+	if checkAccess {
+		access, err := this.access(ctx, owner, model.ResourceKindDeviceGroups, []string{groupId}, permmodel.Execute)
+		switch {
+		case err != nil:
+			return groupRead{err: fmt.Errorf("right on device group %v: %w", groupId, err)}
+		case access != nil && !access[groupId]:
+			return groupRead{state: readFound, name: stored.name, denied: true}
+		}
+	}
 	return combine(stored, haveStored, this.readUsable(ctx, owner, groupId))
+}
+
+// access reads the right of owner on resources of a kind of the lists, whose name is the topic
+// in permissions-v2, as prepare.Access checks it at the deploy: an administrator may use every
+// resource, as the deploy does not check one. nil without a source of rights, which decides
+// nothing.
+func (this *dependencySource) access(ctx context.Context, owner string, kind string, ids []string, permission permmodel.Permission) (map[string]bool, error) {
+	if this.rights == nil {
+		return nil, nil
+	}
+	if this.tokens == nil {
+		return nil, fmt.Errorf("no token source for the owner %v", owner)
+	}
+	token, err := this.tokens(owner)
+	if err != nil {
+		return nil, fmt.Errorf("unable to get a token of the owner: %w", err)
+	}
+	result := map[string]bool{}
+	if parsed, err := jwt.Parse(token); err == nil && parsed.IsAdmin() {
+		for _, id := range ids {
+			result[id] = true
+		}
+		return result, nil
+	}
+	access, err, code := this.rights.CheckMultiplePermissionsContext(ctx, token, kind, ids, permission)
+	if err != nil {
+		return nil, fmt.Errorf("permissions-v2 (%v): %w", code, err)
+	}
+	for _, id := range ids {
+		result[id] = access[id]
+	}
+	return result, nil
 }
 
 // memberStates are the members of a device group as read: the devices stored in it; one the
@@ -225,6 +296,56 @@ func memberStates(read groupRead, deleted map[string]bool) (members []store.Memb
 		defect = model.DefectNoUsableMember
 	}
 	return members, defect
+}
+
+// selectedRead is what a deploy read of the device groups and devices its selections name
+type selectedRead struct {
+	// by id
+	groups map[string]groupRead
+	// whether the owner has the right a selection needs, by device id; missing when not read
+	// (SNRGY-3936)
+	devices map[string]bool
+}
+
+// readSelected reads the device groups and the rights on the devices of selections for the owner
+// at a deploy, outside its transaction; what cannot be read now is read by the queue after the
+// version is written
+func (this *Controller) readSelected(ctx context.Context, owner string, selections map[string]model.Selection) selectedRead {
+	return selectedRead{groups: this.readGroups(ctx, owner, selections), devices: this.readDevices(ctx, owner, selections)}
+}
+
+// readDevices reads whether the owner has the right on the devices of selections the deploy
+// checks (prepare.Access), so that a right granted again since the last read is not taken over by
+// the new version, and a later loss is told from a right never had (SNRGY-3936)
+func (this *Controller) readDevices(ctx context.Context, owner string, selections map[string]model.Selection) map[string]bool {
+	result := map[string]bool{}
+	if this.dependencies == nil {
+		return result
+	}
+	byRight := map[permmodel.Permission][]string{}
+	for _, elementId := range sortedKeys(selections) {
+		s := selections[elementId]
+		for _, id := range []string{s.DeviceId, s.ConnectionDeviceId} {
+			right := neededRight(selections, sortedKeys(selections), id)
+			if id != "" && !slices.Contains(byRight[right], id) {
+				byRight[right] = append(byRight[right], id)
+			}
+		}
+	}
+	for _, right := range []permmodel.Permission{permmodel.Execute, permmodel.Read} {
+		if len(byRight[right]) == 0 {
+			continue
+		}
+		access, err := this.dependencies.access(ctx, owner, model.ResourceKindDevices, byRight[right], right)
+		if err != nil {
+			this.dependencies.logger.WarnContext(ctx, "rights on selected devices not read at the deploy, queued", "devices", byRight[right], "error", err)
+			continue
+		}
+		for id, granted := range access {
+			result[id] = granted
+		}
+	}
+	return result
 }
 
 // readGroups reads the device groups of selections for the owner at a deploy; a group that cannot
@@ -285,6 +406,8 @@ var changedKinds = map[string]string{
 type learned struct {
 	// device groups read at the deploy, by id
 	groups map[string]groupRead
+	// the rights on selected devices read at the deploy, by id
+	devices map[string]bool
 	// device groups and devices whose deletion is confirmed, by kind
 	deleted map[string]map[string]bool
 }
@@ -348,7 +471,7 @@ func buildDependencies(tx *store.Tx, d model.Deployment, v model.DeploymentVersi
 		}
 		switch {
 		case entry.Kind == model.ResourceKindDeviceGroups:
-			old, carried := state[entry.Kind+"|"+entry.ResourceId]
+			old, carried := carriedState(state, entry)
 			if carried {
 				entry.Defect, entry.DefectSince = old.Defect, old.DefectSince
 				entry.ObservedAt, entry.Unconfirmed = old.ObservedAt, old.Unconfirmed
@@ -357,8 +480,26 @@ func buildDependencies(tx *store.Tx, d model.Deployment, v model.DeploymentVersi
 				}
 			}
 			read := known.groups[entry.ResourceId]
+			carryMembers := func() {
+				if carried {
+					for _, m := range members[old.Id] {
+						m.Id, m.ParentId = uuid.NewString(), entry.Id
+						result = append(result, m)
+					}
+				}
+			}
 			switch {
-			case read.state == readFound:
+			case read.state == readFound && read.denied && entry.Source == model.DependencySelection:
+				// the owner may not execute the group a selection names (SNRGY-3936); what of it
+				// the owner may use is not read, the members stay as they were
+				if read.name != "" {
+					entry.Name = read.name
+				}
+				observed := now
+				entry.ObservedAt = &observed
+				setDefect(entry, model.DefectNoAccess, now)
+				carryMembers()
+			case read.state == readFound && !read.denied:
 				entry.Name = read.name
 				observed := now
 				entry.ObservedAt = &observed
@@ -387,16 +528,23 @@ func buildDependencies(tx *store.Tx, d model.Deployment, v model.DeploymentVersi
 			default:
 				// nothing learned: the entry stays as the previous list has it
 				unread = append(unread, entry.ResourceId)
-				if carried {
-					for _, m := range members[old.Id] {
-						m.Id, m.ParentId = uuid.NewString(), entry.Id
-						result = append(result, m)
-					}
-				}
+				carryMembers()
 			}
 		case entry.Kind == model.ResourceKindDevices:
-			if old, ok := state[entry.Kind+"|"+entry.ResourceId]; ok {
+			if old, ok := carriedState(state, entry); ok {
+				// also the last read of the right of the owner (SNRGY-3936)
 				entry.Defect, entry.DefectSince = old.Defect, old.DefectSince
+				entry.ObservedAt, entry.Unconfirmed = old.ObservedAt, old.Unconfirmed
+			}
+			if granted, read := known.devices[entry.ResourceId]; read && entry.Source == model.DependencySelection && entry.Defect != model.DefectDeleted {
+				// read at the deploy: what the version takes over gives way to it
+				observed := now
+				entry.ObservedAt, entry.Unconfirmed = &observed, false
+				defect := ""
+				if !granted {
+					defect = model.DefectNoAccess
+				}
+				setDefect(entry, defect, now)
 			}
 			if known.deleted[entry.Kind][entry.ResourceId] {
 				setDefect(entry, model.DefectDeleted, now)
@@ -427,6 +575,17 @@ func buildDependencies(tx *store.Tx, d model.Deployment, v model.DeploymentVersi
 	})
 	slices.Sort(unread)
 	return result, slices.Compact(unread)
+}
+
+// carriedState is the state of a device group or device in the previous list for entry. A missing
+// right of the owner concerns only what a selection names, an entry of another source does not
+// take it over (SNRGY-3936).
+func carriedState(state map[string]store.Dependency, entry *store.Dependency) (store.Dependency, bool) {
+	old, ok := state[entry.Kind+"|"+entry.ResourceId]
+	if ok && old.Defect == model.DefectNoAccess && entry.Source != model.DependencySelection {
+		old.Defect, old.DefectSince, old.Unconfirmed = "", nil, false
+	}
+	return old, ok
 }
 
 // localName is the name of a model or deployment of the engine, empty for other kinds or a
@@ -466,10 +625,12 @@ func setDefect(entry *store.Dependency, defect string, now time.Time) bool {
 }
 
 // writeDependencies builds and writes the list of a version in the transaction of the caller,
-// which holds the lock of the deployment, queues a read of the device groups it could not read
-// and carries defects to the deployment and its instances. quiet tells that no event of the
-// resources caused the write, e.g. the first list of a version in use (endsOnFirstSight).
-func (this *Controller) writeDependencies(tx *store.Tx, d model.Deployment, version int, groups map[string]groupRead, quiet bool, now time.Time) error {
+// which holds the lock of the deployment, queues a read of the device groups and the rights it
+// could not read and carries defects to the deployment and its instances. quiet tells that no
+// event of the resources caused the write, e.g. the first list of a version in use
+// (endsOnFirstSight).
+func (this *Controller) writeDependencies(tx *store.Tx, d model.Deployment, version int, read selectedRead, quiet bool, now time.Time) error {
+	groups := read.groups
 	if this.dependencies == nil {
 		return nil
 	}
@@ -485,7 +646,7 @@ func (this *Controller) writeDependencies(tx *store.Tx, d model.Deployment, vers
 	if err != nil {
 		return err
 	}
-	known := learned{groups: groups, deleted: map[string]map[string]bool{}}
+	known := learned{groups: groups, devices: read.devices, deleted: map[string]map[string]bool{}}
 	for _, kind := range []string{model.ResourceKindDeviceGroups, model.ResourceKindDevices} {
 		var ids []string
 		for _, s := range v.Selections {
@@ -528,6 +689,18 @@ func (this *Controller) writeDependencies(tx *store.Tx, d model.Deployment, vers
 			}
 		}
 	}
+	if this.dependencies.rights != nil {
+		// a selected device whose right was never read is read, so that a later loss of the
+		// right is told from one the owner never had (SNRGY-3936); after the groups and by id,
+		// as entries are sorted, in the order of lockOrder
+		for _, e := range entries {
+			if e.ParentId == "" && e.Kind == model.ResourceKindDevices && e.Source == model.DependencySelection && e.ObservedAt == nil {
+				if err = tx.EnqueueDependencyRefresh(model.ResourceKindDevices, e.ResourceId, now.Add(this.dependencies.settings.Delay), quiet); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	wasDefective := map[string]bool{}
 	for _, p := range previous {
 		if p.ParentId == "" && p.Defect != "" {
@@ -544,7 +717,7 @@ func (this *Controller) writeDependencies(tx *store.Tx, d model.Deployment, vers
 	if quiet {
 		mode = endQuiet
 	}
-	return this.carryDefects(tx, d, newly, mode)
+	return this.carryNewDefects(tx, d, newly, mode)
 }
 
 // endMode says whether entries that became defective end the running instances of their version
@@ -589,6 +762,9 @@ func (this *Controller) endWithDefects(tx *store.Tx, d model.Deployment, version
 		}
 		if ended > 0 {
 			this.dependencies.logger.Info("instances ended by a defective dependency", "deployment_id", d.Id, "version", version, "kind", e.Kind, "resource_id", e.ResourceId, "defect", e.Defect, "instances", ended)
+			if err = this.notifyEnding(tx, d, version, e, ended, time.Now()); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -620,6 +796,17 @@ func (this *Controller) carryDefects(tx *store.Tx, d model.Deployment, newly map
 	return this.syncDefect(tx, d)
 }
 
+// carryNewDefects is carryDefects for entries that became defective just now; one of the current
+// version is told to the owner (SNRGY-3936)
+func (this *Controller) carryNewDefects(tx *store.Tx, d model.Deployment, newly map[int][]store.Dependency, mode endMode) error {
+	if len(newly[d.Version]) > 0 {
+		if err := this.notifyOwner(tx, d.Owner, time.Now()); err != nil {
+			return err
+		}
+	}
+	return this.carryDefects(tx, d, newly, mode)
+}
+
 // defectMessage is the message of the incident of an instance ended by a defective entry
 func defectMessage(e store.Dependency) string {
 	name := e.ResourceId
@@ -628,6 +815,8 @@ func defectMessage(e store.Dependency) string {
 	}
 	what := "was deleted"
 	switch e.Defect {
+	case model.DefectNoAccess:
+		what = "may no longer be used by the owner"
 	case model.DefectNoUsableMember:
 		what = "has no device the owner may use"
 	case model.DefectEmpty:
@@ -661,7 +850,7 @@ func (this *Controller) fillDependencies(ctx context.Context, deploymentId strin
 				return err
 			}
 		}
-		if err = this.writeDependencies(tx, d, version, nil, true, time.Now()); err != nil {
+		if err = this.writeDependencies(tx, d, version, selectedRead{}, true, time.Now()); err != nil {
 			return err
 		}
 		written = true
@@ -740,7 +929,7 @@ func (this *Controller) applyDefects(tx *store.Tx, d model.Deployment, entries [
 	if !changed {
 		return false, nil
 	}
-	return true, this.carryDefects(tx, d, newly, mode)
+	return true, this.carryNewDefects(tx, d, newly, mode)
 }
 
 // ResourcesChecked takes the result of the resource check of a version (SMS-15) into its list:
@@ -792,8 +981,9 @@ func (this *Controller) ResourcesChecked(ctx context.Context, deploymentId strin
 const dependencyBatch = 1000
 
 // FillDependencies builds the list of every version in use that has none, e.g. once after the
-// update that introduced the lists (DEP-13). It reads nothing itself: the device groups of the
-// lists are queued and read by RunDependencyRefreshes. A version that has a list when its turn
+// update that introduced the lists (DEP-13), and queues a read of the selected devices whose right
+// was never read (SNRGY-3936). It reads nothing itself: the device groups and devices of the lists
+// are queued and read by RunDependencyRefreshes. A version that has a list when its turn
 // comes is left as it is, so that replicas starting at the same time do no harm. A defect it
 // finds counts as found without a fresh event (endsOnFirstSight).
 func (this *Controller) FillDependencies(ctx context.Context) {
@@ -850,6 +1040,35 @@ func (this *Controller) FillDependencies(ctx context.Context) {
 		after = page[len(page)-1].Id
 	}
 	this.dependencies.logger.Info("dependency lists filled, their device groups are queued for a read", "versions", filled, "failed", failed)
+	if err := this.queueFirstRightReads(ctx); err != nil && ctx.Err() == nil {
+		this.dependencies.logger.WarnContext(ctx, "first reads of the rights on selected devices not queued, tried again at the next start", "error", err)
+	}
+}
+
+// queueFirstRightReads queues a quiet read of every selected device whose right was never read,
+// e.g. in a list an engine before SNRGY-3936 wrote: without it, the first RIGHTS message would be
+// the first read, which only marks, and the revocation would end no instance.
+func (this *Controller) queueFirstRightReads(ctx context.Context) error {
+	if this.dependencies.rights == nil {
+		return nil
+	}
+	return this.store.Tx(ctx, func(tx *store.Tx) error {
+		devices, err := tx.UnobservedSelectedDevices()
+		if err != nil {
+			return err
+		}
+		// in the order of lockOrder
+		slices.Sort(devices)
+		for _, id := range devices {
+			if err = tx.EnqueueDependencyRefresh(model.ResourceKindDevices, id, time.Now().Add(this.dependencies.settings.Delay), true); err != nil {
+				return err
+			}
+		}
+		if len(devices) > 0 {
+			this.dependencies.logger.Info("selected devices whose right was never read are queued for a read", "devices", len(devices))
+		}
+		return nil
+	})
 }
 
 // GetDeploymentDependencies returns the dependency list of a version of a deployment as a tree,

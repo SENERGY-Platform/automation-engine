@@ -284,7 +284,7 @@ func TestADeletedDeviceIsAChangeOfTheGroupsItWasIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.check()
-	if err := f.runtime.DeviceDeleted(context.Background(), "dev9"); err != nil {
+	if err := f.runtime.DeviceChanged(context.Background(), "dev9"); err != nil {
 		t.Fatal(err)
 	}
 	reads := f.repository.readCount()
@@ -293,7 +293,7 @@ func TestADeletedDeviceIsAChangeOfTheGroupsItWasIn(t *testing.T) {
 		t.Fatal("a device of no watched group checks nothing")
 	}
 	f.repository.set("g1", "dev1")
-	if err := f.runtime.DeviceDeleted(context.Background(), "dev2"); err != nil {
+	if err := f.runtime.DeviceChanged(context.Background(), "dev2"); err != nil {
 		t.Fatal(err)
 	}
 	f.check()

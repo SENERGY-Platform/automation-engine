@@ -477,10 +477,12 @@ func (this *Runtime) DeviceGroupChanged(ctx context.Context, groupId string) err
 	})
 }
 
-// DeviceDeleted makes the watches due whose device group contained a device that
-// device-repository announced as deleted: it leaves the device in the stored group, which
-// therefore announces no change, but no longer returns it (SNRGY-5132).
-func (this *Runtime) DeviceDeleted(ctx context.Context, deviceId string) error {
+// DeviceChanged makes the watches due whose device group contained a device that
+// device-repository announced as deleted or whose rights permissions-v2 changed: the stored group
+// keeps the device and therefore announces no change, but a read with the token of the owner no
+// longer returns it (SNRGY-5132, SNRGY-3936). A device the last check did not return, e.g. one the
+// owner gets the right on again, makes nothing due; the periodic recheck of the watch finds it.
+func (this *Runtime) DeviceChanged(ctx context.Context, deviceId string) error {
 	return this.store.Tx(ctx, func(tx *store.Tx) error {
 		_, err := tx.DueWatchesOfDevice(deviceId, this.now())
 		return err

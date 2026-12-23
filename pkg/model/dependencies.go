@@ -36,8 +36,10 @@ const (
 	DefectNoUsableMember = "no_usable_member"
 	// the device group has no member at all (decided 2026-12-22)
 	DefectEmpty = "empty"
-	// a member of a device group the owner may not use any more; a defect of the member only,
-	// which makes the deployment defective only through no_usable_member of its group
+	// the owner may not use the device or device group: for a member of a group a defect of the
+	// member only, which makes the deployment defective only through no_usable_member of its
+	// group; for a device or device group a selection names directly a defect of the deployment,
+	// i.e. the owner lost the right the deploy requires (SNRGY-3936)
 	DefectNoAccess = "no_access"
 )
 
@@ -51,8 +53,8 @@ type Dependency struct {
 	ElementIds []string `json:"element_ids,omitempty"`
 	// selection, model or task
 	Source string `json:"source"`
-	// empty while the entry is usable; deleted, no_usable_member or empty for a direct entry,
-	// no_access or deleted for a member of a device group, which alone makes no deployment
+	// empty while the entry is usable; deleted, no_access, no_usable_member or empty for a direct
+	// entry, no_access or deleted for a member of a device group, which alone makes no deployment
 	// defective
 	Defect      string       `json:"defect,omitempty"`
 	DefectSince *time.Time   `json:"defect_since,omitempty"`
@@ -73,7 +75,7 @@ type Defect struct {
 	Id         string   `json:"id"`
 	Name       string   `json:"name,omitempty"`
 	ElementIds []string `json:"element_ids,omitempty"`
-	// deleted, no_usable_member or empty
+	// deleted, no_access, no_usable_member or empty
 	Reason string    `json:"reason"`
 	Since  time.Time `json:"since"`
 }

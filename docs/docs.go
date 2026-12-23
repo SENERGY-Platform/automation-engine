@@ -12274,7 +12274,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "reason": {
-                    "description": "deleted, no_usable_member or empty",
+                    "description": "deleted, no_access, no_usable_member or empty",
                     "type": "string"
                 },
                 "since": {
@@ -12286,7 +12286,7 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "defect": {
-                    "description": "empty while the entry is usable; deleted, no_usable_member or empty for a direct entry,\nno_access or deleted for a member of a device group, which alone makes no deployment\ndefective",
+                    "description": "empty while the entry is usable; deleted, no_access, no_usable_member or empty for a direct\nentry, no_access or deleted for a member of a device group, which alone makes no deployment\ndefective",
                     "type": "string"
                 },
                 "defect_since": {

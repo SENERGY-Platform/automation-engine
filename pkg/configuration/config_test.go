@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDefaultIsValid(t *testing.T) {
@@ -283,5 +284,34 @@ func TestEmptySwappedFilterIdHandlingIsReject(t *testing.T) {
 	}
 	if config, err = Load(path); err != nil || config.SwappedFilterIdHandling != SwappedFilterIdReject {
 		t.Fatalf("file: %q %v", config.SwappedFilterIdHandling, err)
+	}
+}
+
+// The access check runs nightly by default, at its cron in the timezone; off or empty switches it
+// off, an invalid cron stops the start (SNRGY-3936).
+func TestDependencyAccessCheckSchedule(t *testing.T) {
+	config := Default()
+	config.Timezone = "Europe/Berlin"
+	schedule, err := config.DependencyAccessSchedule()
+	if err != nil || schedule == nil {
+		t.Fatalf("on by default: %v %v", schedule, err)
+	}
+	from := time.Date(2027, time.January, 14, 0, 0, 0, 0, time.UTC)
+	if next := schedule.Next(from); !next.Equal(time.Date(2027, time.January, 14, 2, 0, 0, 0, time.UTC)) {
+		t.Errorf("03:00 in Berlin, 02:00 UTC in January: %v", next)
+	}
+	for _, off := range []string{"off", "", " "} {
+		config.DependencyAccessCheckSchedule = off
+		if schedule, err := config.DependencyAccessSchedule(); err != nil || schedule != nil {
+			t.Errorf("%q switches it off: %v %v", off, schedule, err)
+		}
+	}
+	t.Setenv("DEPENDENCY_ACCESS_CHECK_SCHEDULE", "every night")
+	if _, err := Load(""); err == nil || !strings.Contains(err.Error(), "dependency_access_check_schedule") {
+		t.Errorf("an invalid cron stops the start: %v", err)
+	}
+	t.Setenv("DEPENDENCY_ACCESS_CHECK_SCHEDULE", "@every 6h")
+	if config, err := Load(""); err != nil || config.DependencyAccessCheckSchedule != "@every 6h" {
+		t.Errorf("a descriptor: %+v %v", config.DependencyAccessCheckSchedule, err)
 	}
 }

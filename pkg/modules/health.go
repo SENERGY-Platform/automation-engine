@@ -205,8 +205,11 @@ func (this *Runtime) addExternalChecks() {
 			if id == "" {
 				return "module data names no pipeline", nil
 			}
+			// the status of analytics-flow-engine (lib.PipelineStatus); message tells why a
+			// pipeline does not run, e.g. the condition of its pods (SNRGY-3936)
 			var pipeline struct {
-				Running bool `json:"running"`
+				Running bool   `json:"running"`
+				Message string `json:"message"`
 			}
 			status, err := get(ctx, m.Owner, this.settings.FlowEngineUrl+"/pipeline/"+url.PathEscape(id), &pipeline)
 			switch {
@@ -214,6 +217,8 @@ func (this *Runtime) addExternalChecks() {
 				return "", err
 			case status >= 300:
 				return fmt.Sprintf("pipeline %v not found (%v)", id, status), nil
+			case !pipeline.Running && pipeline.Message != "":
+				return fmt.Sprintf("pipeline %v is not running: %v", id, pipeline.Message), nil
 			case !pipeline.Running:
 				return fmt.Sprintf("pipeline %v is not running", id), nil
 			}

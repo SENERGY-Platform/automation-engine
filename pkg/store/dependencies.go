@@ -201,6 +201,76 @@ func (this *Tx) DeploymentDefects(deploymentIds []string) (map[string][]model.De
 	return result, nil
 }
 
+// DefectiveDeploymentsOf lists the deployments of an owner whose current version has a defective
+// direct entry, ordered by name and id (SNRGY-3936).
+func (this *Tx) DefectiveDeploymentsOf(owner string) (result []model.Deployment, err error) {
+	rows, err := this.query("SELECT "+deploymentColumns+" FROM deployments WHERE owner = ? AND defective_since > 0 ORDER BY name, id", owner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		d, err := scanDeployment(rows)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, d)
+	}
+	return result, rows.Err()
+}
+
+// DefectEnding records the running instances of a deployment version a defective entry ended,
+// for the next notification of the owner (SNRGY-3936).
+type DefectEnding struct {
+	Id           string
+	Owner        string
+	DeploymentId string
+	Name         string
+	Namespace    string
+	Version      int
+	Kind         string
+	ResourceId   string
+	ResourceName string
+	Reason       string
+	Instances    int
+	EndedAt      time.Time
+}
+
+// InsertDefectEnding records instances a defect ended.
+func (this *Tx) InsertDefectEnding(e DefectEnding) error {
+	_, err := this.exec("INSERT INTO defect_endings (id, owner, deployment_id, name, namespace, version, kind, resource_id, resource_name, reason, instances, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		e.Id, e.Owner, e.DeploymentId, e.Name, e.Namespace, e.Version, e.Kind, e.ResourceId, e.ResourceName, e.Reason, e.Instances, millis(e.EndedAt))
+	return err
+}
+
+// TakeDefectEndings reads and removes the endings of an owner, in the order they happened.
+func (this *Tx) TakeDefectEndings(owner string) (result []DefectEnding, err error) {
+	rows, err := this.query("SELECT id, owner, deployment_id, name, namespace, version, kind, resource_id, resource_name, reason, instances, ended_at FROM defect_endings WHERE owner = ? ORDER BY ended_at, id", owner)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var e DefectEnding
+		var at int64
+		if err = rows.Scan(&e.Id, &e.Owner, &e.DeploymentId, &e.Name, &e.Namespace, &e.Version, &e.Kind, &e.ResourceId, &e.ResourceName, &e.Reason, &e.Instances, &at); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		e.EndedAt = fromMillis(at)
+		result = append(result, e)
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, e := range result {
+		if _, err = this.exec("DELETE FROM defect_endings WHERE id = ?", e.Id); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
 // RunningInstancesOfVersion lists the running instances of one version of a deployment.
 func (this *Tx) RunningInstancesOfVersion(deploymentId string, version int) (result []string, err error) {
 	rows, err := this.query("SELECT id FROM instances WHERE deployment_id = ? AND deployment_version = ? AND state = ? ORDER BY id", deploymentId, version, string(model.StateRunning))

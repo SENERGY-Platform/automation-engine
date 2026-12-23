@@ -231,7 +231,7 @@ func (this *Controller) createDeployment(ctx context.Context, token string, name
 	}
 	input.Selections = plan.selections
 	// read outside the transaction, as the descriptions (DEP-13)
-	groups := this.readGroups(ctx, deploymentOwner, input.Selections)
+	selected := this.readSelected(ctx, deploymentOwner, input.Selections)
 	var conversion model.ConversionReport
 	err = this.store.Tx(ctx, func(tx *store.Tx) error {
 		resolved, err := this.resolve(ctx, tx, user, ns, input)
@@ -263,7 +263,7 @@ func (this *Controller) createDeployment(ctx context.Context, token string, name
 				return err
 			}
 		}
-		if err = this.writeDependencies(tx, result, 1, groups, false, now); err != nil {
+		if err = this.writeDependencies(tx, result, 1, selected, false, now); err != nil {
 			return err
 		}
 		if result.DefectiveSince, err = defectiveSince(tx, id); err != nil {
@@ -327,9 +327,9 @@ func (this *Controller) PutDeployment(ctx context.Context, token string, namespa
 		// filter_ids changes nothing (SNRGY-2174)
 		input.Selections = plan.selections
 	}
-	var groups map[string]groupRead
+	var selected selectedRead
 	if err == nil && existing.Namespace == namespace {
-		groups = this.readGroups(ctx, existing.Owner, input.Selections)
+		selected = this.readSelected(ctx, existing.Owner, input.Selections)
 	}
 	created := false
 	var conversion model.ConversionReport
@@ -403,7 +403,7 @@ func (this *Controller) PutDeployment(ctx context.Context, token string, namespa
 			return err
 		}
 		// before the update is applied, so that restarts see the mark of the new version (DEP-14)
-		if err = this.writeDependencies(tx, result, result.Version, groups, false, now); err != nil {
+		if err = this.writeDependencies(tx, result, result.Version, selected, false, now); err != nil {
 			return err
 		}
 		if result.DefectiveSince, err = defectiveSince(tx, id); err != nil {
@@ -805,7 +805,9 @@ func (this *Controller) GetStartParameters(ctx context.Context, token string, na
 // RecomputeEvents derives the event descriptions again, e.g. after a device group changed
 // (DEP-08): of the current version and of every older version that still has descriptions for
 // instances running on it (DEP-04), each from its own model and selections. A gateway gets
-// those of its current version with its deployment; older ones it keeps as it got them.
+// those of its current version with its deployment; older ones it keeps as it got them. Device
+// groups and devices are read without cache, and those the owner may no longer read are left
+// out (SNRGY-3936).
 func (this *Controller) RecomputeEvents(ctx context.Context, deploymentId string) error {
 	if this.describer == nil {
 		return nil
@@ -836,9 +838,17 @@ func (this *Controller) RecomputeEvents(ctx context.Context, deploymentId string
 	return errors.Join(errs...)
 }
 
+// recomputeVersion derives the event descriptions of a version again. Two replicas may do so for
+// the same version at once, e.g. for a change of a group and of a device; the ticket taken before
+// the reads keeps the descriptions of an earlier read from being stored over those of a later one
+// (SNRGY-3936).
 func (this *Controller) recomputeVersion(ctx context.Context, deployment model.Deployment, number int) error {
 	var version model.DeploymentVersion
+	var ticket int64
 	err := this.store.Tx(ctx, func(tx *store.Tx) (err error) {
+		if ticket, err = tx.DescribeTicket(); err != nil {
+			return err
+		}
 		version, err = tx.GetDeploymentVersion(deployment.Id, number)
 		return err
 	})
@@ -850,7 +860,8 @@ func (this *Controller) recomputeVersion(ctx context.Context, deployment model.D
 		return err
 	}
 	bpmn.ApplyParameters(process, version.Parameters)
-	describer := this.describer
+	// after a change: past the cache, leaving out what the owner may no longer use (SNRGY-3936)
+	describer := this.describer.Again()
 	if deployment.NetworkId != "" {
 		describer = describer.Local()
 	}
@@ -871,8 +882,9 @@ func (this *Controller) recomputeVersion(ctx context.Context, deployment model.D
 				return err
 			}
 		}
-		if err = tx.ReplaceEventDescriptions(deployment.Id, number, descriptions, groups, time.Now()); err != nil {
-			return err
+		written, err := tx.ReplaceEventDescriptionsOf(deployment.Id, number, ticket, descriptions, groups, time.Now())
+		if err != nil || !written {
+			return ignoreNotFound(err)
 		}
 		if current.NetworkId != "" && this.networks != nil && number == current.Version {
 			// a gateway gets changed descriptions with its deployment (SYNC-06)

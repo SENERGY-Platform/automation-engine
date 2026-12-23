@@ -26,10 +26,12 @@ import (
 	"time"
 
 	"github.com/SENERGY-Platform/automation-engine/pkg/model"
+	"github.com/SENERGY-Platform/automation-engine/pkg/timer"
 	confighdl "github.com/SENERGY-Platform/go-service-base/config-hdl"
 	"github.com/SENERGY-Platform/go-service-base/config-hdl/types"
 	structlogger "github.com/SENERGY-Platform/go-service-base/struct-logger"
 	"github.com/SENERGY-Platform/go-service-base/struct-logger/handlers"
+	"github.com/robfig/cron/v3"
 )
 
 type Config struct {
@@ -141,6 +143,14 @@ type Config struct {
 	// a 404 counts as deleted only when a read at least this much later still has it, and
 	// defective entries are read again in this interval
 	DependencyRecheckInterval string `json:"dependency_recheck_interval" env_var:"DEPENDENCY_RECHECK_INTERVAL"`
+	// when the devices and device groups of every dependency list are read again with the rights
+	// of the owners, also without a message, e.g. for rights lost through a Keycloak group, which
+	// publishes nothing (SNRGY-3936): a cron of 5 fields (6 with seconds first) or a descriptor
+	// such as @daily, in timezone; what it finds only marks. "off" or empty switches it off
+	DependencyAccessCheckSchedule string `json:"dependency_access_check_schedule" env_var:"DEPENDENCY_ACCESS_CHECK_SCHEDULE"`
+	// the owner of deployments that became defective or whose instances a defect ended gets one
+	// notification listing all of them, replaced by a later change while it waits (SNRGY-3936)
+	NotifyOwnerOnLostAccess bool `json:"notify_owner_on_lost_access" env_var:"NOTIFY_OWNER_ON_LOST_ACCESS"`
 	// process_deployment and process_deployment_start of a process on a gateway complete once the
 	// gateway has acknowledged the deployment or the start, so that the user can work with it
 	// (SNRGY-5158): whether they wait unless the task input <type>.wait_for_gateway says otherwise,
@@ -359,6 +369,8 @@ func Default() Config {
 		ResourceCheckCycle:             "1h",
 		DependencyRefreshDelay:         "2s",
 		DependencyRecheckInterval:      "10m",
+		DependencyAccessCheckSchedule:  "0 3 * * *",
+		NotifyOwnerOnLostAccess:        true,
 		WatcherMinInterval:             "1m",
 		WatcherDefaultInterval:         "1h",
 		WatcherDeviceGroupRecheck:      "24h",
@@ -446,6 +458,9 @@ const (
 const DefaultGatewayStorageBudget = 1 << 30
 
 func (this Config) validate() error {
+	if _, err := this.DependencyAccessSchedule(); err != nil {
+		return err
+	}
 	for _, d := range []string{this.ScriptTimeout, this.MinTimerDuration, this.TaskTimeout, this.PollInterval, this.StalledAfter, this.ConceptRefreshInterval, this.SyncResendAfter, this.SyncOfflineAfter, this.SyncCallTimeout, this.NetworkCleanupMaxAge, this.WaitForGatewayTimeout} {
 		if _, err := time.ParseDuration(d); err != nil {
 			return fmt.Errorf("invalid duration %q: %w", d, err)
@@ -588,6 +603,24 @@ func List(value string) []string {
 func Duration(value string) time.Duration {
 	d, _ := time.ParseDuration(value)
 	return d
+}
+
+// DependencyAccessSchedule is the schedule of the access check in the timezone, nil when it is
+// switched off (SNRGY-3936).
+func (this Config) DependencyAccessSchedule() (cron.Schedule, error) {
+	spec := strings.TrimSpace(this.DependencyAccessCheckSchedule)
+	if spec == "" || spec == "off" {
+		return nil, nil
+	}
+	location, err := this.Location()
+	if err != nil {
+		return nil, fmt.Errorf("timezone: %w", err)
+	}
+	schedule, err := timer.ParseSchedule(spec, location)
+	if err != nil {
+		return nil, fmt.Errorf("dependency_access_check_schedule: %w", err)
+	}
+	return schedule, nil
 }
 
 func (this Config) Location() (*time.Location, error) {

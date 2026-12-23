@@ -166,11 +166,13 @@ func main() {
 	g.operation(receive, g.channel("deviceGroups", config.DeviceGroupTopic,
 		"DEVICE_GROUP_TOPIC; a changed device group changes the event descriptions of deployments that select it (DEP-08), "+
 			"makes the watches of the group due, read in the consumer group KAFKA_CONSUMER_GROUP (SNRGY-5132), "+
+			"queues a read of the group for the dependency lists, after RIGHTS of permissions-v2 with the right of the owners read again (DEP-13, SNRGY-3936), "+
 			"and clears its cache entry in every replica.", kafka),
 		new(invalidator.Command), "DeviceGroupCommand", "recompute event descriptions")
 	g.operation(receive, g.channel("devices", config.DeviceTopic,
-		"DEVICE_TOPIC; a DELETE makes the watches due whose device group contained the device, read in the consumer group "+
-			"KAFKA_CONSUMER_GROUP (SNRGY-5132); any message clears the cache entry of the device in every replica.", kafka),
+		"DEVICE_TOPIC; a DELETE and RIGHTS of permissions-v2 make the watches due whose device group contained the device, read in the consumer group "+
+			"KAFKA_CONSUMER_GROUP (SNRGY-5132), and queue a read of the device for the dependency lists, which reads the right of the owners "+
+			"that select it again instead of trusting the message (DEP-13, SNRGY-3936); any message clears the cache entry of the device in every replica.", kafka),
 		new(invalidator.Command), "DeviceCommand", "clear the device cache")
 	for _, topic := range config.CacheInvalidationAllTopics {
 		g.operation(receive, g.channel(camel(topic), topic,

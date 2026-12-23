@@ -288,6 +288,48 @@ func TestHealthChecksMarkStoppedPipelinesInTheStatus(t *testing.T) {
 	}
 }
 
+// The finding of a stopped pipeline carries the message of analytics-flow-engine, which tells
+// why it does not run, into the status and the notification (SNRGY-3936).
+func TestAStoppedPipelineNamesTheMessageOfTheFlowEngine(t *testing.T) {
+	var running atomic.Bool
+	running.Store(true)
+	flowEngine := &recorder{answer: func(r *http.Request) any {
+		return map[string]any{"running": running.Load(), "transitioning": false, "message": "CrashLoopBackOff: back-off restarting failed container"}
+	}}
+	flowUrl := flowEngine.server(t).URL
+	srv := newServer(t, func(c *configuration.Config) {
+		c.FlowEngineUrl, c.FlowParserUrl, c.DeviceRepositoryUrl = flowUrl, flowUrl, flowUrl
+	})
+	c := srv.Controller
+	d, err := c.CreateDeployment(ctx, alice, "smart-services", model.DeploymentInput{Name: "Ventilation", Xml: b.Process(
+		b.Start("start"),
+		b.Service("describe", "info", b.InText("info.module_type", "analytics"), b.InText("info.module_data", `{"pipeline_id":"p1"}`)),
+		b.End("end"), b.Flow("start", "describe"), b.Flow("describe", "end"),
+	)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := c.StartInstance(ctx, alice, "smart-services", model.StartInstanceInput{DeploymentId: d.Id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := func() model.Instance {
+		current, _ := c.GetInstance(ctx, alice, "smart-services", inst.Id)
+		return current
+	}
+	waitFor(t, "the smart service", func() bool { return status().Status == model.StatusReady })
+	running.Store(false)
+	for _, recheck := range []time.Duration{time.Hour, 0} {
+		if err = srv.Modules.CheckModules(ctx, 0, recheck); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if current := status(); current.Status != model.StatusError ||
+		!strings.HasSuffix(current.StatusMessage, "analytics: pipeline p1 is not running: CrashLoopBackOff: back-off restarting failed container") {
+		t.Fatalf("the message of the flow engine is part of the module error: %+v", current)
+	}
+}
+
 // An import whose container stopped running shows as module error once the recheck still finds
 // it, with the reason import-deploy gives; before, the check only asked whether it existed
 // (SNRGY-4539).
@@ -622,7 +664,8 @@ func TestWatcherStartsTheMaintenanceProcedureOnChange(t *testing.T) {
 }
 
 // A watch of a device group reads the group from device-repository with the owner's token and
-// is checked when the consumers of device-groups and devices announce a change (SNRGY-5132).
+// is checked when the consumers of device-groups and devices announce a change (SNRGY-5132), also
+// a change of the rights on a member (SNRGY-3936).
 func TestWatcherOfADeviceGroupStartsTheMaintenanceProcedureOnAnnouncedChanges(t *testing.T) {
 	var members atomic.Value
 	members.Store([]string{"dev1", "dev2"})
@@ -700,6 +743,14 @@ func TestWatcherOfADeviceGroupStartsTheMaintenanceProcedureOnAnnouncedChanges(t 
 	}
 	check()
 	waitFor(t, "the procedure after the deletion of a member", func() bool { return notes() == 2 })
+	// the owner loses the right on dev3, which the group keeps without an announcement of its own
+	// (SNRGY-3936)
+	members.Store([]string{"dev1"})
+	if err = srv.HandleDeviceMessage(ctx, []byte(`{"command":"RIGHTS","id":"dev3","rights":{"user_rights":{}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	waitFor(t, "the procedure after the right on a member changed", func() bool { return notes() == 3 })
 }
 
 func TestStartParametersOfSmartServicesWithOptionsAndAutoSelection(t *testing.T) {

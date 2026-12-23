@@ -163,6 +163,10 @@ type Describer struct {
 	connectionTopic string
 	// descriptions for a gateway read the topics of its broker (FOG-06)
 	local bool
+	// descriptions derived again after a change of devices or rights (SNRGY-3936): device groups
+	// and devices are read past the cache, and one the owner may no longer read or that is gone is
+	// left out instead of failing the version
+	again bool
 }
 
 // Local makes the describer describe events for a gateway: the topic is
@@ -171,6 +175,31 @@ func (this *Describer) Local() *Describer {
 	result := *this
 	result.local = true
 	return &result
+}
+
+// Again makes the describer derive the descriptions of a version again after a change of device
+// groups, devices or rights (SNRGY-3936): it reads device groups and devices without cache, since
+// the cache of another replica may still hold what the change replaced, and leaves out a device
+// group or device the owner may no longer read (403) or that is gone (404), so that the others
+// keep their events. Device types and aspects stay cached. A deploy describes strictly.
+func (this *Describer) Again() *Describer {
+	result := *this
+	result.again = true
+	return &result
+}
+
+// devices reads device groups and devices: without cache when describing again
+func (this *Describer) devices() devicerepository.Interface {
+	if this.again {
+		return devicerepository.WithCache(this.iot, 0)
+	}
+	return devicerepository.WithCache(this.iot, this.cacheTimeout)
+}
+
+// skipped reports whether a failed read of a device group or device leaves it out: only when
+// describing again, and only when the owner may not read it or it is gone
+func (this *Describer) skipped(code int) bool {
+	return this.again && (code == http.StatusForbidden || code == http.StatusNotFound)
 }
 
 // WithPipelines lets deployments wait for the output of analytics operators (SNRGY-5113).
@@ -218,7 +247,11 @@ func (this *Describer) Describe(ctx context.Context, deployment model.Deployment
 		switch {
 		case selection.DeviceGroupId != "":
 			groups = append(groups, selection.DeviceGroupId)
-			group, err, _ := devicerepository.WithCache(this.iot, this.cacheTimeout).ReadDeviceGroup(ctx, selection.DeviceGroupId, token, false)
+			group, err, code := this.devices().ReadDeviceGroup(ctx, selection.DeviceGroupId, token, false)
+			if this.skipped(code) {
+				// the group stays among the groups, so that a regrant describes it again
+				continue
+			}
 			if err != nil {
 				return nil, nil, fmt.Errorf("device group %v: %w", selection.DeviceGroupId, err)
 			}
@@ -293,7 +326,10 @@ func baseDescription(deployment model.Deployment, version int, element *bpmn.Ele
 
 func (this *Describer) deviceDescriptions(ctx context.Context, token string, base model.EventDescription, deviceId string, serviceId string) ([]model.EventDescription, error) {
 	cached := devicerepository.WithCache(this.iot, this.cacheTimeout)
-	device, err, _ := cached.ReadDevice(ctx, deviceId, token, devicerepomodel.READ)
+	device, err, code := this.devices().ReadDevice(ctx, deviceId, token, devicerepomodel.READ)
+	if this.skipped(code) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("device %v: %w", deviceId, err)
 	}
@@ -446,7 +482,10 @@ func (this *Describer) connectionDescription(ctx context.Context, token string, 
 	if !this.local && this.connectionTopic == "" {
 		return nil, issue("connection events are not configured")
 	}
-	device, err, _ := devicerepository.WithCache(this.iot, this.cacheTimeout).ReadDevice(ctx, selection.ConnectionDeviceId, token, devicerepomodel.READ)
+	device, err, code := this.devices().ReadDevice(ctx, selection.ConnectionDeviceId, token, devicerepomodel.READ)
+	if this.skipped(code) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("device %v: %w", selection.ConnectionDeviceId, err)
 	}

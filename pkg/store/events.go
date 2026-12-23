@@ -47,6 +47,32 @@ func (this *Tx) nextRevision() (int64, error) {
 	return revision, err
 }
 
+// DescribeTicket takes the ticket of a derivation of event descriptions before it reads; tickets
+// grow in the order they are taken (SNRGY-3936).
+func (this *Tx) DescribeTicket() (int64, error) {
+	var ticket int64
+	err := this.queryRow("UPDATE counters SET value = value + 1 WHERE name = 'describe_tickets' RETURNING value").Scan(&ticket)
+	return ticket, err
+}
+
+// ReplaceEventDescriptionsOf is ReplaceEventDescriptions for a derivation with ticket: it writes
+// only when the version does not hold descriptions of a derivation with a later ticket, whose read
+// began after this one, and reports whether it wrote. The caller holds the lock of the deployment.
+func (this *Tx) ReplaceEventDescriptionsOf(deploymentId string, version int, ticket int64, descriptions []model.EventDescription, groups []string, now time.Time) (bool, error) {
+	var stored int64
+	if err := this.queryRow("SELECT described_ticket FROM deployment_versions WHERE deployment_id = ? AND version = ?", deploymentId, version).Scan(&stored); err != nil {
+		return false, notFound(err, "version %v of deployment %v not found", version, deploymentId)
+	}
+	if stored > ticket {
+		return false, nil
+	}
+	if err := this.ReplaceEventDescriptions(deploymentId, version, descriptions, groups, now); err != nil {
+		return false, err
+	}
+	_, err := this.exec("UPDATE deployment_versions SET described_ticket = ? WHERE deployment_id = ? AND version = ?", ticket, deploymentId, version)
+	return err == nil, err
+}
+
 // ReplaceEventDescriptions sets the descriptions and device groups of one version of a
 // deployment; those of other versions stay, for the instances still running on them (DEP-04).
 func (this *Tx) ReplaceEventDescriptions(deploymentId string, version int, descriptions []model.EventDescription, groups []string, now time.Time) error {
