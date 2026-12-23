@@ -131,7 +131,9 @@ func (this *Tx) tombstoneEventDescriptions(deploymentId string, version int, rev
 // to; the current version stays. Ended instances keep their version for history and debugging
 // (DBG-13) until the retention removes them.
 // Versions of deployments in the namespaces keep stay (KeepVersions); their descriptions go all
-// the same.
+// the same. A version of a deployment of a gateway stays while the cloud has not taken the whole
+// change stream of the gateway, which reports its instances, e.g. after an import asked for
+// everything again (SNRGY-5066): until then an instance there may still run on it.
 func (this *Tx) RemoveUnusedVersions(deploymentId string, keep []string, now time.Time) error {
 	filter, args := "", []any{}
 	if deploymentId != "" {
@@ -183,7 +185,9 @@ func (this *Tx) RemoveUnusedVersions(deploymentId string, keep []string, now tim
 	}
 	unusedVersion := `v.version < (SELECT d.version FROM deployments d WHERE d.id = v.deployment_id)
 		AND NOT EXISTS (SELECT 1 FROM instances i WHERE i.deployment_id = v.deployment_id AND i.deployment_version = v.version)
-		AND NOT EXISTS (SELECT 1 FROM runs r JOIN instances i ON i.id = r.instance_id WHERE i.deployment_id = v.deployment_id AND r.deployment_version = v.version)` + filter
+		AND NOT EXISTS (SELECT 1 FROM runs r JOIN instances i ON i.id = r.instance_id WHERE i.deployment_id = v.deployment_id AND r.deployment_version = v.version)
+		AND NOT EXISTS (SELECT 1 FROM deployments d WHERE d.id = v.deployment_id AND d.network_id <> '' AND NOT EXISTS (
+			SELECT 1 FROM networks n WHERE n.id = d.network_id AND n.latest > 0 AND n.acked >= n.latest))` + filter
 	if len(keep) > 0 {
 		unusedVersion += " AND (SELECT d.namespace FROM deployments d WHERE d.id = v.deployment_id) NOT IN (?" + strings.Repeat(", ?", len(keep)-1) + ")"
 		for _, ns := range keep {
